@@ -1,0 +1,23 @@
+# Python & OS caches
+__pycache__/
+*.pyc
+.DS_Store
+
+# Generated training splits, caches, logs & work dirs (never commit PII or raw exports)
+decision/data_v2/
+decision/data_v3/
+decision/out/
+decision/work/
+decision/flywheel/work/
+agent/data/
+agent/out/
+agent/work/
+agent/flywheel/work/
+flywheel/work/
+
+# Binary weights & archives live on Hugging Face, never in git
+*.gguf
+*.gguf.part
+*.tar.gz
+*.safetensors
+*.bin
