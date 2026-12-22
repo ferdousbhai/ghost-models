@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -42,11 +42,34 @@ DEFAULT_BASE_URL = os.environ.get("GHOST_AGENT_BASE_URL", "")
 DEFAULT_MODEL = os.environ.get("GHOST_AGENT_MODEL", "ghost-agent-4b")
 DEFAULT_FAILURE_THRESHOLD = 15
 DEFAULT_GAP_FAILURE_THRESHOLD = 8
+DEFAULT_LOOKBACK_DAYS = 7
 
 
 def xdg_state_dir() -> Path:
     base = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state"))
     return base / "ghost-models" / "agent"
+
+
+def resolve_since_iso(since_override: str, state_dir: Path, *, lookback_days: int = DEFAULT_LOOKBACK_DAYS) -> str:
+    """Resolve incremental window: explicit --since > cursor.json > rolling N-day lookback."""
+    if since_override:
+        return since_override
+    cursor_path = state_dir / "cursor.json"
+    if cursor_path.is_file():
+        try:
+            data = json.loads(cursor_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("since_iso"), str) and data["since_iso"].strip():
+                return data["since_iso"].strip()
+        except (OSError, json.JSONDecodeError):
+            pass
+    cutoff = datetime.now(timezone.utc) - timedelta(days=lookback_days)
+    return cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def advance_cursor(state_dir: Path, *, since_iso: str = "") -> str:
+    ts = since_iso or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ma.write_private(state_dir / "cursor.json", json.dumps({"since_iso": ts}, indent=2) + "\n")
+    return ts
 
 
 def append_private_jsonl(path: Path, row: dict[str, Any]) -> None:
@@ -209,13 +232,14 @@ def run_benchmark(
     champ = pr.extract_metrics(champ_raw)
 
     # 1. Scan local Ghost conversation log for failure/correction telemetry (counts only, zero PII)
+    effective_since = resolve_since_iso(since_iso, xdg_state_dir())
     convs = conv_paths if conv_paths is not None else [Path.home() / ".local/share/ghost/conversation/.conversation.jsonl"]
-    events = ma.mine_conversation_failures(convs, since_iso=since_iso)
+    events = ma.mine_conversation_failures(convs, since_iso=effective_since)
     by_kind: dict[str, int] = {}
     for e in events:
         k = str(e.get("kind") or "other")
         by_kind[k] = by_kind.get(k, 0) + 1
-    live_audit = {"mined_failures": len(events), "by_kind": by_kind}
+    live_audit = {"since_iso": effective_since, "mined_failures": len(events), "by_kind": by_kind}
 
     # 2. Evaluate live local ghost-agent-4b (optionally starting/stopping omarchy-local-ai cleanly)
     local_eval: dict[str, Any] | None = None
@@ -293,7 +317,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--since", default="")
     ap.add_argument("--start-if-stopped", action="store_true", help="Temporarily start ghost-agent-4b via omarchy-local-ai and stop it after eval")
     ap.add_argument("--skip-eval", action="store_true", help="Scan live failures and champion baseline without running 40-case inference")
+    ap.add_argument("--advance-cursor", action="store_true", help="Advance ~/.local/state/ghost-models/agent/cursor.json to now and exit")
     args = ap.parse_args(argv)
+
+    if args.advance_cursor:
+        ts = advance_cursor(xdg_state_dir())
+        print(json.dumps({"since_iso": ts}))
+        return 0
 
     rep = run_benchmark(
         base_url=args.base_url,

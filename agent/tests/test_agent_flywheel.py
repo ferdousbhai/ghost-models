@@ -178,6 +178,14 @@ class TestGhostAgentFlywheel(unittest.TestCase):
             t_fail = wb.compute_trigger(None, champ, {"mined_failures": 16})
             self.assertTrue(t_fail["train_recommended"])
 
+            # Cursor resolution: explicit > cursor.json > rolling lookback
+            state = root / "state"
+            default_since = wb.resolve_since_iso("", state)
+            self.assertTrue(default_since.endswith("Z"))
+            wb.advance_cursor(state, since_iso="2026-12-21T00:00:00Z")
+            self.assertEqual(wb.resolve_since_iso("", state), "2026-12-21T00:00:00Z")
+            self.assertEqual(wb.resolve_since_iso("2026-12-22T00:00:00Z", state), "2026-12-22T00:00:00Z")
+
     def test_promote_gate_pass_reject_and_omarchy_pin_update(self):
         champ = json.loads(pr.DEFAULT_CHAMPION.read_text(encoding="utf-8"))
         # Identical champion must pass

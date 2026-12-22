@@ -78,6 +78,7 @@ print(json.dumps({
     "local": l_str,
     "champion": c_str,
     "mined_failures": aud.get("mined_failures", 0),
+    "since_iso": aud.get("since_iso", ""),
 }))
 PY
 )"
@@ -87,6 +88,7 @@ REASONS="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["reasons"]
 LOCAL_SCORE="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["local"])' "$SUMMARY_JSON")"
 CHAMP_SCORE="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["champion"])' "$SUMMARY_JSON")"
 MINED="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["mined_failures"])' "$SUMMARY_JSON")"
+SINCE_ISO="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["since_iso"])' "$SUMMARY_JSON")"
 
 if [[ "$MODE" == "benchmark-only" ]] || { [[ "$MODE" == "auto" ]] && [[ "$TRAIN_REC" != "1" ]]; }; then
   echo "=== Benchmark complete; skipping retraining (mode=$MODE, train_recommended=$TRAIN_REC, reasons=$REASONS) ==="
@@ -109,6 +111,7 @@ mkdir -p "$WORK_DIR" "$MINE_DIR" "$NEON_DIR"
 chmod 700 "$WORK_DIR" "$MINE_DIR" "$NEON_DIR"
 
 MINE_ARGS=(--out-dir "$MINE_DIR")
+[[ -n "$SINCE_ISO" ]] && MINE_ARGS+=(--since "$SINCE_ISO")
 [[ -f "$RUN_DIR/eval40_local.json" ]] && MINE_ARGS+=(--eval-report "$RUN_DIR/eval40_local.json")
 [[ -f "$STATE_ROOT/pii_blocklist.txt" ]] && MINE_ARGS+=(--pii-blocklist "$STATE_ROOT/pii_blocklist.txt")
 python3 flywheel/mine_and_anonymize.py mine "${MINE_ARGS[@]}"
@@ -159,11 +162,13 @@ if python3 flywheel/promote.py \
   --champion champion_eval_report.json \
   --gguf-path "$CAND_GGUF" > "$PROMOTE_OUT"; then
   chmod 600 "$PROMOTE_OUT"
+  python3 flywheel/weekly_benchmark.py --advance-cursor >/dev/null
   post_for_you \
     "Ghost Agent weekly candidate PASSED gate: ready for your go" \
     "Local $LOCAL_SCORE (champion $CHAMP_SCORE); candidate Q4_K_M ready at $AGENT_ROOT/$CAND_GGUF (review $PROMOTE_OUT before HF upload/local swap)"
 else
   chmod 600 "$PROMOTE_OUT" || true
+  python3 flywheel/weekly_benchmark.py --advance-cursor >/dev/null
   post_for_you \
     "Ghost Agent weekly candidate REJECTED by safety/accuracy gate" \
     "Champion kept untouched (Local $LOCAL_SCORE vs champion $CHAMP_SCORE). Details: $PROMOTE_OUT"
