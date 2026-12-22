@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Syntax & shell checks
+        run: |
+          python3 -m py_compile ./*.py flywheel/*.py tests/*.py
+          bash -n run_colab_l4.sh flywheel/weekly_pipeline.sh
+      - name: Validate shards & zero-overlap checks
+        run: |
+          python3 build_dataset.py --dry-run
+          python3 build_lanes_and_merge.py --dry-run
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v

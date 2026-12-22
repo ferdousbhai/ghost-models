@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.gguf
+*.tar.gz
+.venv/
+data_v2/
+data_v3/
+out/
+flywheel/work/
+flywheel/local/
+*.audit.jsonl
+*.overrides.jsonl
+*.feedback.jsonl
