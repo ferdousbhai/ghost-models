@@ -1,0 +1,13 @@
+# Private or generated data, weights, and logs (never commit!)
+data/
+out/
+work/
+*.gguf
+*.bin
+*.safetensors
+*.tar.gz
+*.log
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/

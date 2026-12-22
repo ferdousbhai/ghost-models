@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Syntax & shell checks
+        run: |
+          python3 -m py_compile ./*.py tests/*.py
+          bash -n run_colab_l4.sh run_gcp_l4.sh
+      - name: Dry-run dataset validation
+        run: python3 author_neon_dataset.py build --dry-run
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v

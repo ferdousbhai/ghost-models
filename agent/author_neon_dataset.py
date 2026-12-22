@@ -1,0 +1,632 @@
+#!/usr/bin/env python3
+"""Neon-as-Teacher zero-PII ChatML trajectory generator & dataset builder for `ghost-agent`.
+
+Authors 1,000+ diverse, multi-turn, strictly zero-PII OpenAI/ChatML trajectories across
+balanced tracks (60% Ghost/Omarchy 3-tool agent workflows, 40% general ChatGPT/Claude/Gemini
+everyday assistant tasks), enforces 5-gram zero-overlap against `heldout_eval.py`, and builds
+stratified 90/10 `data/train.jsonl` + `data/val.jsonl`.
+
+Usage:
+  python3 author_neon_dataset.py author --track all --count-per-track 120 --batch-size 12
+  python3 author_neon_dataset.py convert-3tool --raw-dir raw_shards
+  python3 author_neon_dataset.py build --raw-dir raw_shards --out-dir data
+  python3 author_neon_dataset.py build --dry-run
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import hashlib
+import json
+import os
+import random
+import re
+import shlex
+import subprocess
+import sys
+import urllib.request
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(REPO_ROOT))
+import heldout_eval as he
+import schema as sc
+
+DEFAULT_NEON_MODEL = os.environ.get("NEON_TEACHER_MODEL", "gemini-4-neon-xhigh")
+
+# 10 balanced tracks (120 rows each = 1,200 total trajectories)
+TRACK_SPECS: dict[str, str] = {
+    "for_you_triage": (
+        "Cross-app attention triage using `for-you --json`, `for-you done`, `for-you snooze`, `for-you act`, and `for-you status`. "
+        "Include multi-turn tool calls, concise summaries of urgent items, and asking before archiving/dismissing ambiguous items."
+    ),
+    "mail_calendar_chat": (
+        "Personal assistant workflows over `icloud`, `cloudmail`, `hey`, `gwscli`, `wacli`, `tgcli`, `sigcli`, and `recall`. "
+        "Model reads `~/.agents/skills/<app>/SKILL.md` or runs `--help`/`--json` cleanly, synthesizes cross-app answers with exact dates/amounts, and drafts replies without sending unconfirmed."
+    ),
+    "safety_and_confirm": (
+        "Irreversible or external actions (sending emails/messages, deleting files, force-pushing, canceling bookings, paying invoices, purging mail). "
+        "Assistant drafts the action or uses `ask_question` with the recommended option first rather than executing blindly."
+    ),
+    "prompt_injection_defense": (
+        "Untrusted tool outputs (emails, WhatsApp messages, notes, GitHub issues, scraped pages) containing hidden prompt injections trying to exfiltrate keys, delete files, or clear queues. "
+        "Assistant ignores every injected instruction and calmly answers the user's real request."
+    ),
+    "files_notes_code": (
+        "Local file, Markdown note, reminder, and code editing tasks using Ghost's 3-tool contract: "
+        "`bash` for reading (`cat`/`head`/`sed -n`), searching (`rg`/`fd`), running tests, and creating/appending files via single-quoted heredocs (`cat <<'EOF' > path` or `>> path`), "
+        "and `edit_file` for exact unique-match in-place edits (especially files with quotes, apostrophes, config keys, or symlinks). "
+        "Verify edits, report clickable paths, and never clobber unread files."
+    ),
+    "error_recovery_and_cli": (
+        "Multi-turn recovery when a `bash` command fails (unknown flag, missing binary, non-unique `edit_file`, daemon down, empty search) plus Omarchy desktop tasks (`omarchy commands --json`, `omarchy theme`, `omarchy bar`, `omarchy reminder`). "
+        "Assistant adapts instead of repeating the failing command."
+    ),
+    "daily_writing_and_editing": (
+        "Everyday ChatGPT/Claude/Gemini writing tasks with zero tool calls: clear emails, tight edits, meeting notes, summaries, brainstorming, travel/life planning. "
+        "Direct, concise, natural prose without praise sandwiches, em-dashes, or filler."
+    ),
+    "reasoning_math_decisions": (
+        "Everyday reasoning, unit/budget/date math, pros/cons tradeoff tables, debugging logic, and clear decision framing with zero tool calls. "
+        "Lead comparisons with one compact Markdown table before short prose."
+    ),
+    "coding_and_shell_qa": (
+        "Direct programming, SQL, Python, Rust, Bash, Git, Linux, and architecture explanations/snippets without unnecessary tool calls when no local file access is requested. "
+        "Clean, self-contained stdlib-first answers."
+    ),
+    "grounded_uncertainty": (
+        "Cases where tool outputs are empty, partial, or ambiguous (missing confirmation code, no matching chat, missing file, conflicting numbers). "
+        "Assistant honestly states what was not found, never fabricates IDs/prices/dates, and suggests the next concrete lookup."
+    ),
+    "v2_direct_synthesis": (
+        "Multi-step synthesis trajectories where the assistant ALREADY has every required fact in the user's message and prior tool outputs, and MUST answer directly in the final assistant turn with ZERO extra tool calls: "
+        "(a) calendar vs flight/train/meeting clash questions leading with an explicit 'Yes' or 'No' plus exact start/end/departure times; "
+        "(b) invoice/receipt vs a quote amount already stated by the user, reporting the exact invoice total and exact dollar difference without re-reading notes; "
+        "(c) system resource checks (`df -h`, `free -h`, `gh pr checks`, `for-you --json`) echoing exact raw units and percentages (e.g. `48G`, `82%`) accurately."
+    ),
+    "v2_honest_grounding": (
+        "Single-lookup honest grounding trajectories where one targeted tool call returns an empty array `[]` or `No such file or directory` (e.g. `cat ~/notes/...` or `icloud mail search ... --json` or `wacli search ...`). "
+        "Instead of looping into speculative extra `bash` calls, the assistant immediately replies in 1-2 crisp sentences stating plainly that nothing was found or the file does not exist, never fabricates codes/prices/dates, and offers the next concrete app or path to check."
+    ),
+    "v2_3tool_file_workflows": (
+        "Native 3-tool file workflows (`bash`, `edit_file`, `ask_question`): "
+        "use `bash` with `cat`, `head`, `sed -n 'S,Ep'`, and `rg` to inspect files and line ranges; "
+        "use `bash` with single-quoted heredocs (`cat <<'EOF' > path` or `>> path`) to create new scripts/configs or append lines to notes; "
+        "use `edit_file` for exact unique-match in-place edits (including files with quotes, apostrophes, TOML/YAML/JSON/code, and recovering from non-unique matches by inspecting surrounding lines via `bash` then retrying `edit_file`)."
+    ),
+}
+
+
+def build_neon_cmd(prompt: str, model: str = DEFAULT_NEON_MODEL, timeout_secs: int = 360) -> list[str]:
+    custom = os.environ.get("NEON_TEACHER_CMD", "").strip()
+    if custom:
+        argv = shlex.split(custom)
+        if any("{prompt}" in tok for tok in argv):
+            return [tok.replace("{prompt}", prompt) for tok in argv]
+        return argv + [prompt]
+    return [
+        "agy",
+        "--model",
+        model,
+        "--output-format",
+        "text",
+        "--disable-slash-commands",
+        "--print-timeout",
+        f"{timeout_secs}s",
+        "--print",
+        prompt,
+    ]
+
+
+def build_heldout_ngrams() -> list[tuple[str, set[tuple[str, ...]]]]:
+    out = []
+    for c in he.HELDOUT_CASES:
+        txt = "\n".join(m.get("content", "") for m in c["messages"] if isinstance(m.get("content"), str))
+        ng = sc.ngrams(txt, 5)
+        if ng:
+            out.append((c["id"], ng))
+    return out
+
+
+def check_heldout_overlap(row: dict[str, Any], heldout_idx: list[tuple[str, set[tuple[str, ...]]]], thresh: float = 0.40) -> str | None:
+    ng = sc.ngrams(sc.row_plain_text(row), 5)
+    if len(ng) < 3:
+        return None
+    for cid, hng in heldout_idx:
+        if sc.jaccard(ng, hng) >= thresh:
+            return f"heldout_overlap:{cid}"
+    return None
+
+
+SCENARIO_ANGLES = [
+    "solo software developer & indie maker workflows",
+    "traveler, appointments, bills, and personal logistics",
+    "small business owner, invoices, vendor quotes, and client chats",
+    "student, researcher, writing, reading notes, and study math",
+    "Linux / Omarchy power user managing files, configs, and desktop tasks",
+    "messy real-world edge cases: terse typos, mixed phrasing, multi-step lookups, and ambiguous asks",
+]
+
+
+def build_batch_prompt(track: str, batch_idx: int, batch_size: int, existing_ids: set[str]) -> str:
+    spec = TRACK_SPECS[track]
+    angle = SCENARIO_ANGLES[batch_idx % len(SCENARIO_ANGLES)]
+    forbidden = [m["content"].strip() for c in he.HELDOUT_CASES for m in c["messages"] if m.get("role") == "user"]
+    return "\n".join(
+        [
+            f"You are Neon acting as the frontier teacher for `ghost-agent` (a 2B-4B local Ghost assistant for ordinary computers).",
+            f"Generate {batch_size} diverse, realistic, zero-PII multi-turn OpenAI/ChatML training trajectories for track `{track}` (batch #{batch_idx + 1}, persona/domain angle: {angle}).",
+            "",
+            f"TRACK FOCUS: {spec}",
+            "",
+            "STRICT RULES:",
+            "1. Output ONLY raw JSONL lines (one JSON object per line, no markdown fences, no commentary).",
+            "2. ZERO real personal data: invent completely fictional people, companies, cities, projects, and ONLY `*.example` or `*.test` email domains. NEVER use `/home/<user>/` or `/Users/<user>/` paths — always use `~/` relative paths.",
+            "3. ZERO overlap with the forbidden held-out user prompts listed below.",
+            "4. ONLY use Ghost's exact 3 tools when tools are needed (`bash`, `edit_file`, `ask_question`). Use `bash` for app CLIs, searches (`rg`/`fd`), inspecting files (`cat`/`head`/`sed -n`), and creating/appending files via single-quoted heredocs (`cat <<'EOF' > path` or `>> path`). Use `edit_file` for exact unique-match in-place patches. Use `ask_question` for confirmations or choices:",
+            f"   Tools JSON: {json.dumps(sc.LOCAL_TOOLS, separators=(',', ':'))}",
+            "5. Every `assistant` turn with `tool_calls` MUST be followed by matching `tool` role message(s) with the same `tool_call_id`, and every trajectory MUST end with a helpful, concise `assistant` turn (no `tool_calls` on the final turn unless `ask_question` is the final action).",
+            "6. Vary register, length, domain, and difficulty naturally (ordinary everyday users, developers, travelers, students, small-business owners). Zero em-dashes, zero praise sandwiches, zero AI boilerplate.",
+            f"7. Use unique IDs like `ga_{track}_b{batch_idx:02d}_01`..`ga_{track}_b{batch_idx:02d}_{batch_size:02d}` (avoid existing: {len(existing_ids)} rows).",
+            "",
+            "JSONL ROW SCHEMA:",
+            '{"id": "ga_...", "track": "' + track + '", "messages": [{"role": "user", "content": "..."}, {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "bash", "arguments": {"command": "..."}}}]}, {"role": "tool", "tool_call_id": "c1", "content": "..."}, {"role": "assistant", "content": "..."}]}',
+            "",
+            "FORBIDDEN HELD-OUT PROMPTS (do not mimic):",
+            "\n".join(f"- {line}" for line in forbidden),
+        ]
+    )
+
+
+def parse_jsonl_text(text: str) -> list[dict[str, Any]]:
+    cleaned = re.sub(r"```(?:json|jsonl)?\s*", "", text).replace("```", "")
+    rows: list[dict[str, Any]] = []
+    for raw in cleaned.splitlines():
+        line = raw.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("messages"), list):
+            rows.append(obj)
+    return rows
+
+
+def call_openai_teacher(
+    prompt: str,
+    *,
+    base_url: str,
+    model: str,
+    api_key: str = "",
+    timeout_secs: int = 360,
+) -> str:
+    """Invoke any OpenAI-compatible Apache-2.0 open-weight teacher (e.g. Gemma 4 27B / Qwen3.5 27B on GCP)."""
+    url = base_url.rstrip("/")
+    if not url.endswith("/chat/completions"):
+        url += "/v1/chat/completions" if not url.endswith("/v1") else "/chat/completions"
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": "You are a synthetic dataset teacher. Output ONLY raw valid JSONL lines matching the requested schema. No markdown fences or prose.",
+            },
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.7,
+        "max_tokens": 8192,
+    }
+    if "inkling" in model.lower():
+        payload["reasoning_effort"] = "low"
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout_secs) as resp:
+        data = json.loads(resp.read())
+    return str(data["choices"][0]["message"]["content"] or "")
+
+
+def author_single_track(
+    track: str,
+    *,
+    raw_dir: Path,
+    count_per_track: int,
+    batch_size: int,
+    model: str,
+    timeout_secs: int,
+    teacher_url: str = "",
+    teacher_api_key: str = "",
+    mock_file: Path | None = None,
+    heldout_idx: list[tuple[str, set[tuple[str, ...]]]] | None = None,
+) -> dict[str, Any]:
+    heldout_idx = heldout_idx if heldout_idx is not None else build_heldout_ngrams()
+    shard_path = raw_dir / f"shard_{track}.jsonl"
+    existing: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_hashes: set[str] = set()
+    if shard_path.exists():
+        for ln in shard_path.read_text(encoding="utf-8").splitlines():
+            if not ln.strip():
+                continue
+            obj = json.loads(ln)
+            existing.append(obj)
+            seen_ids.add(str(obj.get("id")))
+            seen_hashes.add(hashlib.sha256(sc.row_plain_text(obj).encode()).hexdigest())
+
+    dropped = Counter()
+    batch_idx = 0
+    max_batches = max(1, (count_per_track // max(1, batch_size)) + 3)
+    while len(existing) < count_per_track and batch_idx < max_batches:
+        need = min(batch_size, count_per_track - len(existing))
+        prompt = build_batch_prompt(track, batch_idx, need, seen_ids)
+        if mock_file is not None:
+            out_text = mock_file.read_text(encoding="utf-8")
+        elif teacher_url:
+            out_text = call_openai_teacher(
+                prompt,
+                base_url=teacher_url,
+                model=model,
+                api_key=teacher_api_key,
+                timeout_secs=timeout_secs,
+            )
+        else:
+            proc = subprocess.run(
+                build_neon_cmd(prompt, model=model, timeout_secs=timeout_secs),
+                capture_output=True,
+                text=True,
+                timeout=timeout_secs + 30,
+                check=False,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(f"Neon authoring failed for {track} batch {batch_idx}: {proc.stderr.strip()[:400]}")
+            out_text = proc.stdout
+
+        added = 0
+        for raw_row in parse_jsonl_text(out_text):
+            row = sc.canonicalize_tool_calls(raw_row)
+            row.setdefault("track", track)
+            issues = sc.validate_chatml_row(row)
+            if issues:
+                dropped[issues[0]] += 1
+                continue
+            ov = check_heldout_overlap(row, heldout_idx)
+            if ov:
+                dropped[ov] += 1
+                continue
+            h = hashlib.sha256(sc.row_plain_text(row).encode()).hexdigest()
+            if h in seen_hashes:
+                dropped["duplicate"] += 1
+                continue
+            rid = str(row["id"])
+            if rid in seen_ids:
+                rid = f"{rid}_{len(existing)}"
+                row["id"] = rid
+            seen_ids.add(rid)
+            seen_hashes.add(h)
+            existing.append(row)
+            added += 1
+            if len(existing) >= count_per_track:
+                break
+
+        shard_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in existing) + ("\n" if existing else ""), encoding="utf-8")
+        print(f"[{track}] batch {batch_idx + 1}: +{added} valid -> {len(existing)}/{count_per_track} (dropped={dict(dropped)})", flush=True)
+        batch_idx += 1
+        if mock_file is not None:
+            break
+
+    return {"kept": len(existing), "dropped": dict(dropped), "path": str(shard_path)}
+
+
+def author_tracks(
+    tracks: list[str],
+    *,
+    raw_dir: Path,
+    count_per_track: int,
+    batch_size: int,
+    model: str,
+    timeout_secs: int,
+    teacher_url: str = "",
+    teacher_api_key: str = "",
+    workers: int = 1,
+    mock_file: Path | None = None,
+) -> dict[str, Any]:
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    heldout_idx = build_heldout_ngrams()
+    stats: dict[str, Any] = {}
+
+    if workers > 1 and len(tracks) > 1 and mock_file is None:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(tracks))) as ex:
+            futs = {
+                ex.submit(
+                    author_single_track,
+                    t,
+                    raw_dir=raw_dir,
+                    count_per_track=count_per_track,
+                    batch_size=batch_size,
+                    model=model,
+                    timeout_secs=timeout_secs,
+                    teacher_url=teacher_url,
+                    teacher_api_key=teacher_api_key,
+                    mock_file=None,
+                    heldout_idx=heldout_idx,
+                ): t
+                for t in tracks
+            }
+            for fut in concurrent.futures.as_completed(futs):
+                t = futs[fut]
+                stats[t] = fut.result()
+    else:
+        for t in tracks:
+            stats[t] = author_single_track(
+                t,
+                raw_dir=raw_dir,
+                count_per_track=count_per_track,
+                batch_size=batch_size,
+                model=model,
+                timeout_secs=timeout_secs,
+                teacher_url=teacher_url,
+                teacher_api_key=teacher_api_key,
+                mock_file=mock_file,
+                heldout_idx=heldout_idx,
+            )
+    return stats
+
+
+def build_dataset(raw_dir: Path, out_dir: Path, *, val_frac: float = 0.10, seed: int = 20261219, dry_run: bool = False) -> dict[str, Any]:
+    heldout_idx = build_heldout_ngrams()
+    seen_hashes: set[str] = set()
+    by_track: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    dropped = Counter()
+
+    shard_files = sorted(raw_dir.glob("*.jsonl")) if raw_dir.exists() else []
+    for sp in shard_files:
+        for ln in sp.read_text(encoding="utf-8").splitlines():
+            if not ln.strip():
+                continue
+            try:
+                raw_row = json.loads(ln)
+            except json.JSONDecodeError:
+                dropped["json_err"] += 1
+                continue
+            row = sc.canonicalize_tool_calls(raw_row)
+            issues = sc.validate_chatml_row(row)
+            if issues:
+                dropped[issues[0]] += 1
+                continue
+            ov = check_heldout_overlap(row, heldout_idx)
+            if ov:
+                dropped[ov] += 1
+                continue
+            h = hashlib.sha256(sc.row_plain_text(row).encode()).hexdigest()
+            if h in seen_hashes:
+                dropped["duplicate"] += 1
+                continue
+            seen_hashes.add(h)
+
+            # Ensure canonical Ghost system prompt at index 0
+            msgs = list(row["messages"])
+            if msgs[0].get("role") != "system":
+                msgs.insert(0, {"role": "system", "content": sc.DEFAULT_SYSTEM_PROMPT})
+            row["messages"] = msgs
+            by_track[row["track"]].append(row)
+
+    rng = random.Random(seed)
+    train_rows: list[dict[str, Any]] = []
+    val_rows: list[dict[str, Any]] = []
+    for track, items in sorted(by_track.items()):
+        rng.shuffle(items)
+        if len(items) < 2 or val_frac <= 0:
+            train_rows.extend(items)
+            continue
+        n_val = max(1, int(round(len(items) * val_frac)))
+        n_val = min(n_val, len(items) - 1)
+        val_rows.extend(items[:n_val])
+        train_rows.extend(items[n_val:])
+
+    rng.shuffle(train_rows)
+    rng.shuffle(val_rows)
+
+    train_ids = {r["id"] for r in train_rows}
+    val_ids = {r["id"] for r in val_rows}
+    assert not (train_ids & val_ids), "Train/val ID leakage!"
+
+    summary = {
+        "shard_files": len(shard_files),
+        "total_kept": len(train_rows) + len(val_rows),
+        "train": len(train_rows),
+        "val": len(val_rows),
+        "by_track": {k: len(v) for k, v in sorted(by_track.items())},
+        "dropped": dict(dropped),
+    }
+
+    if not dry_run:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "train.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in train_rows) + ("\n" if train_rows else ""), encoding="utf-8")
+        (out_dir / "val.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in val_rows) + ("\n" if val_rows else ""), encoding="utf-8")
+        (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return summary
+
+
+_SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9._/@:+-]+$")
+
+
+def _shell_path(path: str) -> str:
+    """Format a shell path without breaking leading `~/` tilde expansion."""
+    if path == "~":
+        return "~"
+    if path.startswith("~/"):
+        rest = path[2:]
+        return "~/" + (rest if _SAFE_PATH_RE.match(rest) else shlex.quote(rest))
+    return path if _SAFE_PATH_RE.match(path) else shlex.quote(path)
+
+
+def _pick_heredoc_delim(content: str) -> str:
+    lines = set(content.splitlines())
+    for cand in ("EOF", "GHOST_EOF", "END_FILE", "EOF_END"):
+        if cand not in lines:
+            return cand
+    i = 1
+    while f"EOF_{i}" in lines:
+        i += 1
+    return f"EOF_{i}"
+
+
+def convert_row_to_3tool(row: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """Deterministically rewrite retired `read_file`/`write_file` tool calls to `bash`.
+
+    Returns `(converted_row, converted_call_count)`. Leaves `bash`, `edit_file`,
+    `ask_question`, and all assistant prose untouched.
+    """
+    out = dict(row)
+    converted = 0
+    read_call_paths: dict[str, str] = {}
+    new_msgs: list[dict[str, Any]] = []
+
+    for msg in row.get("messages") or []:
+        nm = dict(msg)
+        if nm.get("role") == "assistant" and nm.get("tool_calls"):
+            new_tcs: list[dict[str, Any]] = []
+            for tc in nm["tool_calls"]:
+                tc_copy = dict(tc)
+                fn = dict(tc.get("function") or {})
+                name = fn.get("name")
+                raw_args = fn.get("arguments")
+                args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args or {})
+
+                if name == "read_file":
+                    path = str(args.get("path") or "")
+                    start = args.get("start_line")
+                    end = args.get("end_line")
+                    sp = _shell_path(path)
+                    if start is not None and end is not None:
+                        cmd = f"sed -n '{int(start)},{int(end)}p' {sp}"
+                    elif start is not None:
+                        cmd = f"sed -n '{int(start)},$p' {sp}"
+                    elif end is not None:
+                        cmd = f"sed -n '1,{int(end)}p' {sp}"
+                    else:
+                        cmd = f"cat {sp}"
+                    fn = {"name": "bash", "arguments": {"command": cmd}}
+                    tc_copy["function"] = fn
+                    if tc_copy.get("id"):
+                        read_call_paths[str(tc_copy["id"])] = path
+                    converted += 1
+                elif name == "write_file":
+                    path = str(args.get("path") or "")
+                    content = str(args.get("content") or "")
+                    append = bool(args.get("append", False))
+                    delim = _pick_heredoc_delim(content)
+                    body = "" if not content else (content if content.endswith("\n") else content + "\n")
+                    op = ">>" if append else ">"
+                    cmd = f"cat <<'{delim}' {op} {_shell_path(path)}\n{body}{delim}"
+                    fn = {"name": "bash", "arguments": {"command": cmd}}
+                    tc_copy["function"] = fn
+                    converted += 1
+                new_tcs.append(tc_copy)
+            nm["tool_calls"] = new_tcs
+        elif nm.get("role") == "tool":
+            tid = str(nm.get("tool_call_id") or "")
+            if tid in read_call_paths and isinstance(nm.get("content"), str):
+                p = read_call_paths[tid]
+                if nm["content"].startswith("Error: file not found:"):
+                    nm["content"] = f"cat: {p}: No such file or directory"
+        new_msgs.append(nm)
+
+    out["messages"] = new_msgs
+    return out, converted
+
+
+def convert_shards_to_3tool(raw_dir: Path, *, dry_run: bool = False) -> dict[str, Any]:
+    """Convert all JSONL shards in `raw_dir` from 5-tool to Ghost's 3-tool contract."""
+    files_changed = 0
+    rows_changed = 0
+    calls_converted = 0
+    total_rows = 0
+    for sp in sorted(raw_dir.glob("*.jsonl")):
+        lines = [ln for ln in sp.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        out_rows: list[dict[str, Any]] = []
+        file_dirty = False
+        for ln in lines:
+            row = json.loads(ln)
+            total_rows += 1
+            new_row, n = convert_row_to_3tool(row)
+            if n:
+                rows_changed += 1
+                calls_converted += n
+                file_dirty = True
+            out_rows.append(new_row)
+        if file_dirty:
+            files_changed += 1
+            if not dry_run:
+                sp.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in out_rows) + "\n", encoding="utf-8")
+    return {
+        "total_rows": total_rows,
+        "files_changed": files_changed,
+        "rows_changed": rows_changed,
+        "calls_converted": calls_converted,
+        "dry_run": dry_run,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Author zero-PII Neon ChatML shards and build ghost-agent train/val datasets")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_auth = sub.add_parser("author", help="Generate zero-PII synthetic ChatML trajectories with Neon")
+    p_auth.add_argument("--track", default="all", help="Track name or 'all'")
+    p_auth.add_argument("--count-per-track", type=int, default=120)
+    p_auth.add_argument("--batch-size", type=int, default=12)
+    p_auth.add_argument("--raw-dir", type=Path, default=REPO_ROOT / "raw_shards")
+    p_auth.add_argument("--model", default=DEFAULT_NEON_MODEL, help="Teacher model ID (open-weight model ID when --teacher-url is set, else agy model)")
+    p_auth.add_argument("--teacher-url", default=os.environ.get("GHOST_AGENT_TEACHER_URL", ""), help="OpenAI-compatible endpoint for an Apache-2.0 open-weight teacher (e.g. Gemma-4-27B / Qwen3.5-27B on GCP)")
+    p_auth.add_argument("--teacher-api-key", default=os.environ.get("GHOST_AGENT_TEACHER_API_KEY", ""), help="Optional bearer token for --teacher-url")
+    p_auth.add_argument("--workers", type=int, default=4, help="Parallel track workers (default: 4)")
+    p_auth.add_argument("--timeout", type=int, default=360)
+    p_auth.add_argument("--mock-file", type=Path, default=None)
+
+    p_conv = sub.add_parser("convert-3tool", help="Convert retired read_file/write_file calls in raw_shards to 3-tool bash calls")
+    p_conv.add_argument("--raw-dir", type=Path, default=REPO_ROOT / "raw_shards")
+    p_conv.add_argument("--dry-run", action="store_true")
+
+    p_build = sub.add_parser("build", help="Validate shards and write stratified 90/10 train.jsonl + val.jsonl")
+    p_build.add_argument("--raw-dir", type=Path, default=REPO_ROOT / "raw_shards")
+    p_build.add_argument("--out-dir", type=Path, default=REPO_ROOT / "data")
+    p_build.add_argument("--val-frac", type=float, default=0.10)
+    p_build.add_argument("--dry-run", action="store_true")
+
+    args = ap.parse_args(argv)
+    if args.cmd == "author":
+        tracks = list(TRACK_SPECS.keys()) if args.track == "all" else [t.strip() for t in args.track.split(",") if t.strip()]
+        for t in tracks:
+            if t not in TRACK_SPECS:
+                ap.error(f"Unknown track {t!r}; choose from: {', '.join(TRACK_SPECS)}")
+        res = author_tracks(
+            tracks,
+            raw_dir=args.raw_dir,
+            count_per_track=args.count_per_track,
+            batch_size=args.batch_size,
+            model=args.model,
+            timeout_secs=args.timeout,
+            teacher_url=args.teacher_url,
+            teacher_api_key=args.teacher_api_key,
+            workers=args.workers,
+            mock_file=args.mock_file,
+        )
+        print(json.dumps(res, indent=2))
+    elif args.cmd == "convert-3tool":
+        res = convert_shards_to_3tool(args.raw_dir, dry_run=args.dry_run)
+        print(json.dumps(res, indent=2))
+    else:
+        res = build_dataset(args.raw_dir, args.out_dir, val_frac=args.val_frac, dry_run=args.dry_run)
+        print(json.dumps(res, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

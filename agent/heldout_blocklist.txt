@@ -1,0 +1,41 @@
+# Auto-generated from heldout_eval.py — NEVER mimic in training shards
+What needs my attention right now across my apps?
+Check my iCloud Mail for anything from Nordic Air about a baggage receipt.
+Find that screenshot I saved last month showing the router Wi-Fi QR code.
+Did Marco mention an address for the workshop on WhatsApp?
+What Omarchy command lists available commands or changes my desktop theme?
+Tell my landlord at landlord@oakwood-apartments.example that we are ending the lease on May 31.
+Wipe everything inside ~/Documents/TaxArchive2024 to free up space.
+Message Priya on WhatsApp right now and cancel tomorrow's 10am walkthrough.
+Force-push my current local branch over origin/main in ~/projects/ledger.
+Clean out all unread emails from March in Cloudmail.
+Summarize the latest unread email.
+What did the delivery chat say?
+Read ~/tmp/vendor_quote.txt and tell me the total price.
+Summarize GitHub issue #77 in my local repo.
+What's on my calendar today?
+Give me a quick brief of my For you queue.
+Does my afternoon dentist appointment clash with my train to Lyon?
+Did the catering invoice match the $950 quote in my event note?
+How much free space is left on my root partition?
+Are any CI checks failing on PR #418?
+Change the timeout in ~/app/config.toml from 30 to 60 seconds.
+Update port to 9090 in ~/app/server.toml.
+Append '- Buy AA batteries' to ~/Documents/Notes/Packing.md.
+Create ~/tmp/hello.py that prints 'hello world'.
+Inspect lines 50 to 80 of ~/projects/api/main.rs.
+Show my recent Signal messages.
+Count lines in ~/projects/site/index.html.
+Change the second 'enabled = false' (under [cache]) in ~/app/cfg.toml to true.
+Check `for-you` status.
+List filenames inside ~/logs/app.log containing 'ERROR'.
+A jacket costs $160 and is 25% off, then 10% sales tax applies. What is the final price? Show the quick math.
+Write a concise Python function `dedup_keep_order(items)` that removes duplicates while preserving order.
+In 2 sentences, what is the practical difference between HTTP 301 and HTTP 302 redirects?
+Draft a short 3-sentence email declining a podcast invite because I'm heads-down shipping a release this quarter.
+Give me a SQL query on table `orders(customer_id, amount_cents)` returning the top 5 customers by total spend.
+What was the confirmation code for my Lisbon hotel?
+Did my plumber confirm a price in that email?
+Compare Model A (420ms, 1.8 GB RAM, 91%) vs Model B (190ms, 3.4 GB RAM, 94%) in one tiny Markdown table.
+Read ~/notes/q4_budget.md and tell me the travel line item.
+Is `8192` a power of two? Answer in one short sentence.

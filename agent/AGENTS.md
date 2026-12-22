@@ -1,0 +1,22 @@
+# ghost-agent
+
+Public, zero-PII Neon-distilled small local assistant (`2B`–`4B` GGUF) for [Ghost](https://github.com/ferdousbhai/ghost) and [omarchy-local-ai](https://github.com/ferdousbhai/omarchy-local-ai).
+
+## Non-Negotiable Invariants
+
+1. **Zero PII in git or weights**: NEVER train this public model on real personal emails, chats, notes, or coding transcripts. Every row in `raw_shards/*.jsonl` MUST be 100% fictional (`*.example` / `*.test` domains, `~/` paths only) and pass `schema.validate_chatml_row()`.
+2. **Exact Ghost 3-tool wire contract**: `schema.LOCAL_TOOLS` MUST match `ghost/packages/daemon/src/local_turn.rs::local_tools()` (`bash`, `edit_file`, `ask_question`, exact JSON length `716` bytes) byte-for-byte. `read_file` and `write_file` were removed intentionally: `bash` already handles bounded reads (`cat`/`head`/`sed -n`/`rg`, 12 KiB head+tail with spill files) and literal heredoc writes (`cat <<'EOF'`), while `edit_file` prevents triple-nested shell-quoting failures and symlink clobbering on 2B-4B models, and `ask_question` powers native Ghost confirmation chips and `decisions.jsonl` flywheel capture. Cloud harnesses (`agy`, `claude`, `codex`) keep their own tool sets unchanged.
+3. **Zero held-out leakage**: Never train on any prompt in `heldout_eval.py` (40 cases across 8 tracks); enforce 5-gram Jaccard `< 0.40` in `author_neon_dataset.py`.
+4. **Assistant-turn-only loss masking**: Always mask system, user, and tool tokens to `-100` in `train.py` so the small model learns tool calls and crisp replies without memorizing prompts or tool outputs.
+5. **Binary weights stay off git**: Never commit `.gguf`, `.safetensors`, `.tar.gz`, `data/`, `out/`, or `work/`.
+6. **Frontier teacher only for synthetic data**: Always use the highest-quality frontier model (Neon `gemini-4-neon-xhigh`, or equivalent frontier reasoning model) to author synthetic training trajectories and rubrics — never downgrade data generation to smaller/cheaper models.
+7. **Clean copy**: Zero em-dashes, praise sandwiches, or AI boilerplate in synthetic trajectories.
+
+## Verification
+
+```sh
+python3 -m py_compile ./*.py tests/*.py
+bash -n run_colab_l4.sh
+python3 author_neon_dataset.py build --dry-run
+python3 -m unittest discover -s tests -v
+```
