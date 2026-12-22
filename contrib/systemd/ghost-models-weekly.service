@@ -1,0 +1,14 @@
+[Unit]
+Description=Ghost Models weekly benchmark and Neon-teacher continuous training (decision + agent)
+After=network-online.target ghost-decision.service for-youd.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Nice=10
+UMask=0077
+WorkingDirectory=%h/github.com/ferdousbhai/ghost-models
+Environment="PATH=%h/.local/bin:%h/.local/share/mise/shims:%h/.local/state/omarchy/agent-accounts/bin:/usr/share/omarchy/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=%h/github.com/ferdousbhai/ghost-models/flywheel/weekly_pipeline.sh --model all --auto --start-if-stopped
+StandardOutput=journal
+StandardError=journal

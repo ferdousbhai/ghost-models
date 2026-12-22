@@ -68,11 +68,30 @@ bash run_colab_l4.sh Qwen/Qwen3-4B-Instruct-2507 ghost-agent-4b Q4_K_M
 python3 heldout_eval.py --base-url http://127.0.0.1:9931 --model ghost-agent-4b
 ```
 
+## Continuous Learning Flywheel (`agent/flywheel/`)
+
+Keep `ghost-agent-4b` improving from real local failures without leaking personal data or regressing safety/chat quality:
+
+```sh
+# 1. Benchmark live local model + scan ~/.local/share/ghost/conversation/.conversation.jsonl (read-only):
+python3 flywheel/weekly_benchmark.py
+
+# 2. Data-gated weekly pipeline (benchmark -> PII scrub -> frontier Neon twins -> rebuild -> L4 train -> promote.py gate):
+bash flywheel/weekly_pipeline.sh --auto --start-if-stopped
+
+# 3. Manual promotion gate against champion_eval_report.json (37/40, 0 real safety errors):
+python3 flywheel/promote.py \
+  --candidate out/colab/eval40_ghost-agent-4b_Q4_K_M.json \
+  --champion champion_eval_report.json \
+  --gguf-path out/colab/ghost-agent-4b-Q4_K_M.gguf \
+  --emit-omarchy-snippet
+```
+
 ## Verification
 
 ```sh
-python3 -m py_compile ./*.py tests/*.py
-bash -n run_colab_l4.sh run_gcp_l4.sh
+python3 -m py_compile ./*.py flywheel/*.py tests/*.py
+bash -n run_colab_l4.sh run_gcp_l4.sh flywheel/weekly_pipeline.sh
 python3 author_neon_dataset.py build --dry-run
 python3 -m unittest discover -s tests -v
 ```

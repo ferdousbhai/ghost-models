@@ -378,15 +378,24 @@ def author_tracks(
     return stats
 
 
-def build_dataset(raw_dir: Path, out_dir: Path, *, val_frac: float = 0.10, seed: int = 20261219, dry_run: bool = False) -> dict[str, Any]:
+def build_dataset(
+    raw_dir: Path,
+    out_dir: Path,
+    *,
+    val_frac: float = 0.10,
+    seed: int = 20261219,
+    dry_run: bool = False,
+    extra_shards: list[Path] | tuple[Path, ...] = (),
+    override_weight: int = 1,
+) -> dict[str, Any]:
     heldout_idx = build_heldout_ngrams()
     seen_hashes: set[str] = set()
     by_track: dict[str, list[dict[str, Any]]] = defaultdict(list)
     dropped = Counter()
 
-    shard_files = sorted(raw_dir.glob("*.jsonl")) if raw_dir.exists() else []
-    for sp in shard_files:
-        for ln in sp.read_text(encoding="utf-8").splitlines():
+    def _ingest_file(path: Path) -> list[dict[str, Any]]:
+        accepted: list[dict[str, Any]] = []
+        for ln in path.read_text(encoding="utf-8").splitlines():
             if not ln.strip():
                 continue
             try:
@@ -414,7 +423,19 @@ def build_dataset(raw_dir: Path, out_dir: Path, *, val_frac: float = 0.10, seed:
             if msgs[0].get("role") != "system":
                 msgs.insert(0, {"role": "system", "content": sc.DEFAULT_SYSTEM_PROMPT})
             row["messages"] = msgs
+            accepted.append(row)
+        return accepted
+
+    shard_files = sorted(raw_dir.glob("*.jsonl")) if raw_dir.exists() else []
+    for sp in shard_files:
+        for row in _ingest_file(sp):
             by_track[row["track"]].append(row)
+
+    extra_rows: list[dict[str, Any]] = []
+    extra_files = [Path(p) for p in extra_shards if p and Path(p).is_file()]
+    weight = max(1, int(override_weight))
+    for ep in extra_files:
+        extra_rows.extend(_ingest_file(ep))
 
     rng = random.Random(seed)
     train_rows: list[dict[str, Any]] = []
@@ -429,6 +450,11 @@ def build_dataset(raw_dir: Path, out_dir: Path, *, val_frac: float = 0.10, seed:
         val_rows.extend(items[:n_val])
         train_rows.extend(items[n_val:])
 
+    # Flywheel extra shards go strictly into train (their 20% holdout lives in regression_twins.jsonl)
+    for row in extra_rows:
+        for _ in range(weight):
+            train_rows.append(row)
+
     rng.shuffle(train_rows)
     rng.shuffle(val_rows)
 
@@ -438,7 +464,10 @@ def build_dataset(raw_dir: Path, out_dir: Path, *, val_frac: float = 0.10, seed:
 
     summary = {
         "shard_files": len(shard_files),
-        "total_kept": len(train_rows) + len(val_rows),
+        "extra_shard_files": len(extra_files),
+        "extra_unique_rows": len(extra_rows),
+        "override_weight": weight,
+        "total_kept": sum(len(v) for v in by_track.values()) + len(extra_rows),
         "train": len(train_rows),
         "val": len(val_rows),
         "by_track": {k: len(v) for k, v in sorted(by_track.items())},
@@ -598,6 +627,8 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--raw-dir", type=Path, default=REPO_ROOT / "raw_shards")
     p_build.add_argument("--out-dir", type=Path, default=REPO_ROOT / "data")
     p_build.add_argument("--val-frac", type=float, default=0.10)
+    p_build.add_argument("--extra-shard", action="append", default=[], type=Path, help="Optional zero-PII flywheel shard(s) appended to train.jsonl only")
+    p_build.add_argument("--override-weight", type=int, default=1, help="Repeat weight for --extra-shard rows in train.jsonl (default: 1)")
     p_build.add_argument("--dry-run", action="store_true")
 
     args = ap.parse_args(argv)
@@ -623,7 +654,14 @@ def main(argv: list[str] | None = None) -> int:
         res = convert_shards_to_3tool(args.raw_dir, dry_run=args.dry_run)
         print(json.dumps(res, indent=2))
     else:
-        res = build_dataset(args.raw_dir, args.out_dir, val_frac=args.val_frac, dry_run=args.dry_run)
+        res = build_dataset(
+            args.raw_dir,
+            args.out_dir,
+            val_frac=args.val_frac,
+            dry_run=args.dry_run,
+            extra_shards=args.extra_shard,
+            override_weight=args.override_weight,
+        )
         print(json.dumps(res, indent=2))
     return 0
 

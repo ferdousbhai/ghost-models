@@ -113,7 +113,7 @@ python3 flywheel/promote.py \
   --gguf-path out/colab/ghost-decision-0.8b-Q8_0.gguf
 ```
 
-Pass `--update-omarchy-dir ../omarchy-local-ai` to update `recipes/ghost-decision-0.8b.toml` and `recipes/weights.lock.json` in place. Users then pull updates via `omarchy models update ghost-decision-0.8b` (or `for-you setup --update-decision`).
+Pass `--update-omarchy-dir ../../omarchy-local-ai` to update `recipes/ghost-decision-0.8b.toml` and `recipes/weights.lock.json` in place. Users then pull updates via `omarchy models update ghost-decision-0.8b` (or `for-you setup --update-decision`).
 
 ## Running Locally & Testing
 

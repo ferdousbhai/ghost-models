@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Unified weekly benchmark and data-gated Neon-as-Teacher continuous training
+# pipeline for both Ghost models (`decision/` and `agent/`).
+#
+# Usage:
+#   flywheel/weekly_pipeline.sh [--model all|decision|agent] [--auto|--benchmark-only|--force-train] [--dry-run] [--start-if-stopped] [--backend colab|gcp]
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TARGET="all"
+MODE="--auto"
+DRY_RUN=()
+AGENT_EXTRA=()
+
+while (($# > 0)); do
+  case "$1" in
+    --model) TARGET="${2:?missing model (all|decision|agent)}"; shift 2 ;;
+    --auto|--benchmark-only|--force-train) MODE="$1"; shift ;;
+    --dry-run) DRY_RUN=(--dry-run); shift ;;
+    --start-if-stopped) AGENT_EXTRA+=(--start-if-stopped); shift ;;
+    --backend) AGENT_EXTRA+=(--backend "${2:?missing backend}"); shift 2 ;;
+    -h|--help)
+      sed -n '2,7p' "$0"
+      exit 0
+      ;;
+    *) echo "Unknown flag: $1" >&2; exit 2 ;;
+  esac
+done
+
+case "$TARGET" in
+  all|decision|agent) ;;
+  *) echo "Unknown --model value: $TARGET (expected all|decision|agent)" >&2; exit 2 ;;
+esac
+
+RC=0
+
+if [[ "$TARGET" == "all" || "$TARGET" == "decision" ]]; then
+  echo "============================================================"
+  echo "  Ghost Models Weekly Flywheel: decision (ghost-decision-0.8b)"
+  echo "============================================================"
+  if ! bash "$REPO_ROOT/decision/flywheel/weekly_pipeline.sh" "$MODE" "${DRY_RUN[@]}"; then
+    echo "decision weekly pipeline returned non-zero exit status" >&2
+    RC=1
+  fi
+fi
+
+if [[ "$TARGET" == "all" || "$TARGET" == "agent" ]]; then
+  echo "============================================================"
+  echo "  Ghost Models Weekly Flywheel: agent (ghost-agent-4b)"
+  echo "============================================================"
+  if ! bash "$REPO_ROOT/agent/flywheel/weekly_pipeline.sh" "$MODE" "${DRY_RUN[@]}" "${AGENT_EXTRA[@]}"; then
+    echo "agent weekly pipeline returned non-zero exit status" >&2
+    RC=1
+  fi
+fi
+
+exit "$RC"
