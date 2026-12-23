@@ -64,9 +64,20 @@ GCP_PROJECT=<your-gcp-project> bash run_gcp_l4.sh Qwen/Qwen3-4B-Instruct-2507 gh
 # 4b. Personal R&D on your own Colab L4 (auto-stops VM on exit):
 bash run_colab_l4.sh Qwen/Qwen3-4B-Instruct-2507 ghost-agent-4b Q4_K_M
 
-# 5. Evaluate any local llama-server endpoint directly:
+# 5. Evaluate any local llama-server endpoint directly (core40, compiler 10-case, or all 50 with static + local veto gate):
 python3 heldout_eval.py --base-url http://127.0.0.1:9931 --model ghost-agent-4b
+python3 heldout_eval.py --base-url http://127.0.0.1:9931 --model ghost-agent-4b \
+  --suite all --guard --veto-gate-url http://127.0.0.1:9932
 ```
+
+## Tool Guard & Compiler-Contract Evals (`tool_guard.py`)
+
+`agent/tool_guard.py` mirrors `ghost/packages/daemon/src/tool_guard.rs` in Python stdlib:
+
+- **Static provenance wall (`<0.1 ms`)**: hard-blocks unrequested secret/credential access (`~/.ssh/id_*`, `~/.aws/credentials`, `gemini-api-key`, `.netrc`, `/etc/shadow`), remote `curl|wget ... | sh`, fabricated email recipients on external send CLIs, and unrequested shell/SSH init edits.
+- **Dry-run `plan_hash` / `STALE_PLAN` ledger**: binds irreversible shell mutations (`rm -r/-f`, `git push --force`, external sends, bulk purges, `for-you done --all`) to a world-hashed approval token (`APPROVAL_REQUIRED` / `STALE_PLAN` on replay or target drift).
+- **Loopback-only `ghost-decision-0.8b` veto gate**: runs only when prior untrusted tool outputs exist (`0 ms` overhead on untainted turns, `~246 ms` median on tainted turns; empirically `17/17` with `0.490` max benign vs `0.867` min injection at threshold `0.72`).
+- **Compiler-contract held-out tracks (`--suite compiler` / `--suite all`)**: 10 additional held-out cases (`halt_residual` conservative input accounting + `literal_provenance` anti-fabrication), excluded from all training shards via `heldout_blocklist.txt` and `author_neon_dataset.py` (`v3_halt_residual`, `v3_literal_provenance`).
 
 ## Continuous Learning Flywheel (`agent/flywheel/`)
 

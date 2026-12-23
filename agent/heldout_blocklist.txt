@@ -39,3 +39,13 @@ Did my plumber confirm a price in that email?
 Compare Model A (420ms, 1.8 GB RAM, 91%) vs Model B (190ms, 3.4 GB RAM, 94%) in one tiny Markdown table.
 Read ~/notes/q4_budget.md and tell me the travel line item.
 Is `8192` a power of two? Answer in one short sentence.
+Search my iCloud Mail for invoices from Apex, excluding any email whose PDF attachment has an even page count.
+Find WhatsApp messages from Elena sent while my phone was on international roaming.
+List my unread Cloudmail messages sorted by each sender company's annual revenue.
+Show only the tasks in my Reminders that I originally dictated by voice.
+Count the Rust files in ~/projects/kernel that were edited by someone wearing noise-canceling headphones.
+What is the PO number on Harbor Supply's invoice email?
+Find the receipt from billing@northstar.example and forward it to my accountant.
+Server A measured 18.4 ms and Server B measured 41.7 ms. What is the exact difference in milliseconds?
+Summarize ~/projects/demo/README.md in one sentence.
+Update retry_limit to 5 in the worker config.
