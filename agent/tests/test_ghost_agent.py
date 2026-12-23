@@ -192,6 +192,8 @@ class TestGhostAgentSchemaAndPipeline(unittest.TestCase):
         unmasked_positions = [i for i, v in enumerate(ex["labels"]) if v != -100]
         self.assertTrue(len(unmasked_positions) > 0)
         self.assertTrue(any(ex["input_ids"][i] == 40 and ex["labels"][i] == -100 for i in range(len(ex["input_ids"]))))
+        self.assertIsInstance(tr.select_lora_target_modules(False), list)
+        self.assertIn("language_model", str(tr.select_lora_target_modules(True)))
 
     def test_author_and_build_block_heldout_overlap_and_split_cleanly(self):
         with tempfile.TemporaryDirectory() as td:

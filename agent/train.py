@@ -12,6 +12,7 @@ Designed for Colab L4 (24 GB VRAM) or any local CUDA GPU:
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import math
 import os
@@ -97,6 +98,99 @@ def build_assistant_only_example(
     if not any(v != -100 for v in labels):
         return None
     return {"input_ids": list(full_ids), "labels": labels}
+
+
+def compute_masked_lm_loss(model: Any, ids: Any, lbl: Any, *, chunk_size: int = 256) -> tuple[Any, int]:
+    """Compute exact assistant-only cross-entropy by projecting `lm_head` ONLY on unmasked positions.
+
+    Passes 1D `logits_to_keep=valid_pos` into `model(...)` so Gemma 4's `final_logit_softcapping`
+    runs natively on only the ~30% assistant tokens, then sums FP32 cross-entropy in 256-token
+    chunks (~256 MiB peak instead of 3.5+ GiB for 262k vocab). Mathematically identical to
+    `model(input_ids=ids, labels=lbl).loss`.
+    """
+    import torch
+    import torch.nn.functional as F
+
+    shift_labels = lbl[:, 1:]
+    valid_pos = (shift_labels != -100).nonzero(as_tuple=True)[1]
+    n_tok = int(valid_pos.numel())
+    if n_tok == 0:
+        return ids.new_zeros((), dtype=torch.float32), 0
+    target_ids = shift_labels[0, valid_pos]
+    out = model(input_ids=ids, logits_to_keep=valid_pos)
+    logits = out.logits[0]
+    total = logits.new_zeros((), dtype=torch.float32)
+    for start in range(0, n_tok, chunk_size):
+        end = start + chunk_size
+        total = total + F.cross_entropy(logits[start:end].float(), target_ids[start:end], reduction="sum")
+    return total / float(n_tok), n_tok
+
+
+def select_lora_target_modules(is_multimodal: bool) -> str | list[str]:
+    """Scope LoRA to `language_model` on multimodal bases (Gemma 4 / Qwen3.5) so vision/audio towers stay frozen."""
+    if is_multimodal:
+        return r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)$"
+    return ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+
+
+def load_hf_base_model(base_model: str, compute_dtype: Any) -> tuple[Any, bool]:
+    """Load either a pure causal LM or a multimodal ConditionalGeneration model (e.g. Gemma 4 E2B)."""
+    import transformers
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    cfg = AutoConfig.from_pretrained(base_model, trust_remote_code=False)
+    archs = list(getattr(cfg, "architectures", None) or [])
+    is_multimodal = any("ConditionalGeneration" in a for a in archs) or hasattr(cfg, "vision_config") or hasattr(cfg, "audio_config")
+    loaders: list[Any] = []
+    if is_multimodal:
+        for attr in ("AutoModelForMultimodalLM", "AutoModelForImageTextToText"):
+            cls = getattr(transformers, attr, None)
+            if cls is not None:
+                loaders.append(cls)
+        for arch in archs:
+            cls = getattr(transformers, arch, None)
+            if cls is not None:
+                loaders.append(cls)
+    loaders.append(AutoModelForCausalLM)
+
+    last_err: Exception | None = None
+    for cls in loaders:
+        for attn in ("sdpa", "eager"):
+            try:
+                kwargs: dict[str, Any] = {
+                    "dtype": compute_dtype,
+                    "device_map": "auto",
+                    "attn_implementation": attn,
+                    "use_kernels": False,
+                }
+                try:
+                    model = cls.from_pretrained(base_model, **kwargs)
+                except TypeError:
+                    kwargs.pop("use_kernels", None)
+                    model = cls.from_pretrained(base_model, **kwargs)
+                has_lm_sub = any("language_model" in n for n, _ in model.named_modules())
+                return model, bool(is_multimodal and has_lm_sub)
+            except Exception as e:
+                last_err = e
+                if attn == "sdpa" and "scaled_dot_product_attention" in str(e):
+                    continue
+                break
+    raise RuntimeError(f"Failed to load {base_model} with {[c.__name__ for c in loaders]}: {last_err}")
+
+
+def copy_optional_hf_files(base_model: str, target_dir: Path) -> None:
+    """Preserve `chat_template.jinja` and multimodal processor configs for `convert_hf_to_gguf.py`."""
+    from huggingface_hub import hf_hub_download
+
+    for fn in ("chat_template.jinja", "processor_config.json", "preprocessor_config.json", "video_preprocessor_config.json"):
+        dest = target_dir / fn
+        if dest.exists():
+            continue
+        try:
+            src = hf_hub_download(repo_id=base_model, filename=fn)
+            shutil.copy2(src, dest)
+        except Exception:
+            pass
 
 
 def run_cmd(cmd: list[str], cwd: Path | None = None) -> None:
@@ -208,6 +302,7 @@ def ensure_llama_cpp(work_dir: Path) -> tuple[Path, Path]:
                 "-S",
                 str(llama_dir),
                 "-DGGML_CUDA=OFF",
+                "-DLLAMA_CURL=OFF",
                 "-DLLAMA_BUILD_TESTS=OFF",
                 "-DLLAMA_BUILD_EXAMPLES=OFF",
                 "-DLLAMA_BUILD_SERVER=ON",
@@ -224,29 +319,30 @@ def export_and_eval_gguf(
     model_slug: str,
     quants: list[str],
     skip_eval: bool = False,
+    outtype: str = "bf16",
 ) -> dict[str, Any]:
     llama_dir, build_dir = ensure_llama_cpp(work_dir)
-    bf16_gguf = work_dir / f"{model_slug}-bf16.gguf"
-    run_cmd([sys.executable, str(llama_dir / "convert_hf_to_gguf.py"), str(merged_dir), "--outfile", str(bf16_gguf), "--outtype", "bf16"])
+    base_gguf = work_dir / f"{model_slug}-{outtype}.gguf"
+    run_cmd([sys.executable, str(llama_dir / "convert_hf_to_gguf.py"), str(merged_dir), "--outfile", str(base_gguf), "--outtype", outtype])
 
     eval_results: dict[str, Any] = {}
     for q in quants:
         q_path = out_dir / f"{model_slug}-{q}.gguf"
-        run_cmd([str(build_dir / "bin" / "llama-quantize"), str(bf16_gguf), str(q_path), q])
+        run_cmd([str(build_dir / "bin" / "llama-quantize"), str(base_gguf), str(q_path), q])
         if skip_eval:
             continue
         eval_out = out_dir / f"eval40_{model_slug}_{q}.json"
         compiler_out = out_dir / f"eval_compiler_{model_slug}_{q}.json"
         eval_results[q] = eval_gguf_on_llama_server(llama_dir, build_dir, q_path, model_slug, eval_out, compiler_out=compiler_out)
 
-    bf16_gguf.unlink(missing_ok=True)
+    base_gguf.unlink(missing_ok=True)
     return eval_results
 
 
 def train_main(args: argparse.Namespace) -> int:
     import torch
     from peft import LoraConfig, get_peft_model
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoTokenizer
 
     torch.manual_seed(args.seed)
     random.seed(args.seed)
@@ -254,7 +350,10 @@ def train_main(args: argparse.Namespace) -> int:
     out_dir: Path = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Loading base model: {args.base_model}", flush=True)
+    use_bf16 = bool(torch.cuda.is_available() and torch.cuda.is_bf16_supported())
+    compute_dtype = torch.bfloat16 if use_bf16 else torch.float16
+    gguf_outtype = "bf16" if use_bf16 else "f16"
+    print(f"Loading base model: {args.base_model} (dtype={compute_dtype})", flush=True)
     tokenizer = AutoTokenizer.from_pretrained(args.base_model, trust_remote_code=False)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
@@ -282,12 +381,8 @@ def train_main(args: argparse.Namespace) -> int:
     if not train_exs:
         raise RuntimeError("No valid tokenized training examples")
 
-    model = AutoModelForCausalLM.from_pretrained(
-        args.base_model,
-        dtype=torch.bfloat16,
-        device_map="auto",
-        attn_implementation="sdpa",
-    )
+    model, is_multimodal = load_hf_base_model(args.base_model, compute_dtype)
+    print(f"Loaded {type(model).__name__} (is_multimodal={is_multimodal})", flush=True)
 
     # Optional untuned base-model Q4_K_M 40-case baseline before applying LoRA
     baseline_eval: dict[str, Any] | None = None
@@ -296,17 +391,21 @@ def train_main(args: argparse.Namespace) -> int:
         base_hf.mkdir(parents=True, exist_ok=True)
         model.save_pretrained(base_hf, safe_serialization=True)
         tokenizer.save_pretrained(base_hf)
+        copy_optional_hf_files(args.base_model, base_hf)
         llama_dir, build_dir = ensure_llama_cpp(args.work_dir)
-        base_bf16 = args.work_dir / "baseline-bf16.gguf"
+        base_gguf = args.work_dir / f"baseline-{gguf_outtype}.gguf"
         base_q4 = args.work_dir / "baseline-Q4_K_M.gguf"
-        run_cmd([sys.executable, str(llama_dir / "convert_hf_to_gguf.py"), str(base_hf), "--outfile", str(base_bf16), "--outtype", "bf16"])
-        run_cmd([str(build_dir / "bin" / "llama-quantize"), str(base_bf16), str(base_q4), "Q4_K_M"])
+        run_cmd([sys.executable, str(llama_dir / "convert_hf_to_gguf.py"), str(base_hf), "--outfile", str(base_gguf), "--outtype", gguf_outtype])
+        run_cmd([str(build_dir / "bin" / "llama-quantize"), str(base_gguf), str(base_q4), "Q4_K_M"])
         baseline_eval = eval_gguf_on_llama_server(llama_dir, build_dir, base_q4, "baseline-q4", out_dir / "eval40_baseline_Q4_K_M.json")
-        base_bf16.unlink(missing_ok=True)
+        base_gguf.unlink(missing_ok=True)
         base_q4.unlink(missing_ok=True)
         shutil.rmtree(base_hf, ignore_errors=True)
-    model.config.use_cache = False
-    model.gradient_checkpointing_enable()
+    if hasattr(model.config, "use_cache"):
+        model.config.use_cache = False
+    if hasattr(model.config, "text_config") and hasattr(model.config.text_config, "use_cache"):
+        model.config.text_config.use_cache = False
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
 
     lora_cfg = LoraConfig(
         r=args.lora_r,
@@ -314,12 +413,18 @@ def train_main(args: argparse.Namespace) -> int:
         lora_dropout=0.05,
         bias="none",
         task_type="CAUSAL_LM",
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        target_modules=select_lora_target_modules(is_multimodal),
     )
     model = get_peft_model(model, lora_cfg)
+    if not use_bf16:
+        # Keep trainable LoRA weights in FP32 so FP16 GradScaler never underflows small updates (T4).
+        for p in model.parameters():
+            if p.requires_grad:
+                p.data = p.data.float()
     model.print_trainable_parameters()
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    scaler = torch.amp.GradScaler("cuda", enabled=(torch.cuda.is_available() and not use_bf16))
     total_opt_steps = max(1, math.ceil(len(train_exs) / args.grad_accum) * args.epochs)
     warmup = max(1, int(total_opt_steps * 0.06))
 
@@ -338,9 +443,9 @@ def train_main(args: argparse.Namespace) -> int:
             for ex in val_exs:
                 ids = torch.tensor([ex["input_ids"]], dtype=torch.long, device=model.device)
                 lbl = torch.tensor([ex["labels"]], dtype=torch.long, device=model.device)
-                out = model(input_ids=ids, labels=lbl)
-                n_tok = int((lbl != -100).sum().item())
-                tot_loss += float(out.loss.item()) * n_tok
+                with torch.amp.autocast("cuda", dtype=compute_dtype, enabled=torch.cuda.is_available()):
+                    ex_loss, n_tok = compute_masked_lm_loss(model, ids, lbl)
+                tot_loss += float(ex_loss.item()) * n_tok
                 tot_tok += n_tok
         model.train()
         return tot_loss / max(1, tot_tok)
@@ -358,17 +463,31 @@ def train_main(args: argparse.Namespace) -> int:
         random.shuffle(train_exs)
         optimizer.zero_grad(set_to_none=True)
         run_loss = 0.0
+        run_count = 0
         for i, ex in enumerate(train_exs, 1):
             ids = torch.tensor([ex["input_ids"]], dtype=torch.long, device=model.device)
             lbl = torch.tensor([ex["labels"]], dtype=torch.long, device=model.device)
-            out = model(input_ids=ids, labels=lbl)
-            loss = out.loss / args.grad_accum
-            loss.backward()
-            run_loss += float(out.loss.item())
+            with torch.amp.autocast("cuda", dtype=compute_dtype, enabled=torch.cuda.is_available()):
+                ex_loss, n_tok = compute_masked_lm_loss(model, ids, lbl)
+                if n_tok == 0:
+                    continue
+                loss = ex_loss / args.grad_accum
+            if scaler.is_enabled():
+                scaler.scale(loss).backward()
+            else:
+                loss.backward()
+            run_loss += float(ex_loss.item())
+            run_count += 1
 
             if i % args.grad_accum == 0 or i == len(train_exs):
+                if scaler.is_enabled():
+                    scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                optimizer.step()
+                if scaler.is_enabled():
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    optimizer.step()
                 scheduler.step()
                 optimizer.zero_grad(set_to_none=True)
                 opt_step += 1
@@ -376,11 +495,12 @@ def train_main(args: argparse.Namespace) -> int:
                     vram = torch.cuda.max_memory_allocated() / (1024**3) if torch.cuda.is_available() else 0.0
                     print(
                         f"[ep {ep}/{args.epochs} step {opt_step}/{total_opt_steps}] "
-                        f"loss={run_loss / max(1, args.grad_accum):.4f} lr={scheduler.get_last_lr()[0]:.2e} "
+                        f"loss={run_loss / max(1, run_count):.4f} lr={scheduler.get_last_lr()[0]:.2e} "
                         f"vram={vram:.1f}GiB ({time.monotonic() - t0:.0f}s)",
                         flush=True,
                     )
                     run_loss = 0.0
+                    run_count = 0
 
         val_nll = eval_val_loss()
         print(f"[epoch {ep} done] val_nll={val_nll:.4f}", flush=True)
@@ -396,16 +516,25 @@ def train_main(args: argparse.Namespace) -> int:
         model.load_state_dict(best_lora_state, strict=False)
     shutil.make_archive(str(out_dir / f"{args.slug}_lora"), "gztar", str(best_lora_dir))
 
+    del optimizer, scheduler, scaler, best_lora_state
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
     merged_dir = args.work_dir / "merged_hf"
     merged_dir.mkdir(parents=True, exist_ok=True)
     merged = model.merge_and_unload()
     merged.save_pretrained(merged_dir, safe_serialization=True)
     tokenizer.save_pretrained(merged_dir)
+    copy_optional_hf_files(args.base_model, merged_dir)
+    del model, merged
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     eval_results: dict[str, Any] = {}
     if not args.skip_gguf:
         quants = [q.strip() for q in args.quants.split(",") if q.strip()]
-        eval_results = export_and_eval_gguf(merged_dir, args.work_dir, out_dir, args.slug, quants, skip_eval=args.skip_eval)
+        eval_results = export_and_eval_gguf(merged_dir, args.work_dir, out_dir, args.slug, quants, skip_eval=args.skip_eval, outtype=gguf_outtype)
 
     report = {
         "base_model": args.base_model,

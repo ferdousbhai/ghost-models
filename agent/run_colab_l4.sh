@@ -16,7 +16,7 @@ OUT="$SCRIPT_DIR/out/colab"
 COLAB=("${COLAB_BIN:-$HOME/.local/bin/colab}" --auth=adc)
 COLAB_PY="${COLAB_PYTHON:-$HOME/.local/share/uv/tools/google-colab-cli/bin/python3}"
 SESS="${COLAB_SESSION:-ghost-agent-train}"
-GPU_LIST="${COLAB_GPU:-L4,A100,G4}"
+GPU_LIST="${COLAB_GPU:-L4,A100,G4,T4}"
 
 mkdir -p "$OUT"
 [[ -s "$DATA_DIR/train.jsonl" && -s "$DATA_DIR/val.jsonl" ]] || {
@@ -42,7 +42,7 @@ alloc_and_verify() {
   local gpu="$1"
   echo "=== 2. Allocating Colab $gpu GPU VM ($SESS) ==="
   "${COLAB[@]}" stop -s "$SESS" 2>/dev/null || true
-  "${COLAB[@]}" new --gpu "$gpu" -s "$SESS" || return 1
+  "${COLAB[@]}" new --gpu "$gpu" --high-mem -s "$SESS" || return 1
   sleep 4
   timeout --kill-after=5 30 "${COLAB[@]}" exec -s "$SESS" --timeout 20 <<< 'print("KERNEL_READY", flush=True)'
 }
@@ -81,7 +81,7 @@ set -e
 tar -xzf /content/ghost_agent_bundle.tar.gz -C /content/ghost_agent
 mv /content/ghost_agent/train.jsonl /content/ghost_agent/val.jsonl /content/ghost_agent/data/
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
-pip install -q --upgrade 'transformers>=4.52' peft accelerate safetensors sentencepiece gguf huggingface-hub tokenizers
+pip install -q --upgrade 'transformers>=5.5' peft accelerate safetensors sentencepiece gguf huggingface-hub tokenizers
 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python3 -u /content/ghost_agent/train.py \\
   --base-model {base_model!r} \\
   --slug {slug!r} \\
