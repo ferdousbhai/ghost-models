@@ -14,6 +14,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 import author_neon_dataset as ands
 import heldout_eval as he
+import review_dataset as rd
 import schema as sc
 import train as tr
 
@@ -295,6 +296,27 @@ class TestGhostAgentSchemaAndPipeline(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_review_dataset_builds_escaped_offline_html(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw = root / "raw"
+            raw.mkdir()
+            row = {
+                "id": "ga_rev_1",
+                "track": "v3_halt_residual",
+                "messages": [
+                    {"role": "user", "content": "Test </script> escaping."},
+                    {"role": "assistant", "content": "Clean reply."},
+                ],
+            }
+            (raw / "shard_test.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+            out = root / "review.html"
+            info = rd.build_html(raw, out)
+            self.assertEqual(info["total"], 1)
+            html = out.read_text(encoding="utf-8")
+            self.assertNotIn("Test </script>", html)
+            self.assertIn("ga_rev_1", html)
 
 
 if __name__ == "__main__":
