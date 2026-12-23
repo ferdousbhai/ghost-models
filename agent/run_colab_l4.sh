@@ -16,6 +16,7 @@ OUT="$SCRIPT_DIR/out/colab"
 COLAB=("${COLAB_BIN:-$HOME/.local/bin/colab}" --auth=adc)
 COLAB_PY="${COLAB_PYTHON:-$HOME/.local/share/uv/tools/google-colab-cli/bin/python3}"
 SESS="${COLAB_SESSION:-ghost-agent-train}"
+GPU_LIST="${COLAB_GPU:-L4,A100,G4}"
 
 mkdir -p "$OUT"
 [[ -s "$DATA_DIR/train.jsonl" && -s "$DATA_DIR/val.jsonl" ]] || {
@@ -30,21 +31,30 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "=== 1. Packing training & 40-case eval bundle ==="
+echo "=== 1. Packing training & held-out eval bundle ==="
 BUNDLE="$OUT/train_bundle.tar.gz"
 tar -czf "$BUNDLE" \
-  -C "$SCRIPT_DIR" schema.py heldout_eval.py train.py \
+  -C "$SCRIPT_DIR" schema.py tool_guard.py heldout_eval.py train.py \
   -C "$DATA_DIR" train.jsonl val.jsonl
 ls -lh "$BUNDLE"
 
 alloc_and_verify() {
-  echo "=== 2. Allocating Colab L4 GPU VM ($SESS) ==="
+  local gpu="$1"
+  echo "=== 2. Allocating Colab $gpu GPU VM ($SESS) ==="
   "${COLAB[@]}" stop -s "$SESS" 2>/dev/null || true
-  "${COLAB[@]}" new --gpu L4 -s "$SESS" || return 1
+  "${COLAB[@]}" new --gpu "$gpu" -s "$SESS" || return 1
   sleep 4
   timeout --kill-after=5 30 "${COLAB[@]}" exec -s "$SESS" --timeout 20 <<< 'print("KERNEL_READY", flush=True)'
 }
-alloc_and_verify || alloc_and_verify
+ALLOC_OK=0
+IFS=',' read -r -a GPU_ARR <<< "$GPU_LIST"
+for g in "${GPU_ARR[@]}"; do
+  if alloc_and_verify "$g"; then
+    ALLOC_OK=1
+    break
+  fi
+done
+(( ALLOC_OK )) || { echo "Failed to allocate any Colab GPU from [$GPU_LIST]" >&2; exit 1; }
 
 echo "=== 3. Uploading bundle to /content/ghost_agent_bundle.tar.gz ==="
 for try in 1 2 3; do
@@ -55,11 +65,13 @@ done
 
 echo "=== 4. Launching detached training job on Colab L4 ==="
 LAUNCH_PY="$OUT/colab_launch_detached.py"
-python3 - "$LAUNCH_PY" "$BASE_MODEL" "$SLUG" "$QUANTS" <<'PYGEN'
+SKIP_BASELINE="${SKIP_BASELINE_EVAL:-0}"
+python3 - "$LAUNCH_PY" "$BASE_MODEL" "$SLUG" "$QUANTS" "$SKIP_BASELINE" <<'PYGEN'
 import json, sys
 from pathlib import Path
 
-launch_py, base_model, slug, quants = sys.argv[1:5]
+launch_py, base_model, slug, quants, skip_baseline = sys.argv[1:6]
+extra_flags = " --skip-baseline-eval" if skip_baseline == "1" else ""
 runner = f"""#!/usr/bin/env bash
 set -uo pipefail
 LOG="/content/ghost_agent/out/train.log"
@@ -76,7 +88,7 @@ PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python3 -u /content/ghost_agent
   --work-dir /content/ghost_agent/work \\
   --data-dir /content/ghost_agent/data \\
   --out-dir /content/ghost_agent/out \\
-  --quants {quants!r}
+  --quants {quants!r}{extra_flags}
 ls -lh /content/ghost_agent/out/
 """
 
@@ -157,6 +169,7 @@ echo "=== 6. Streaming reports, LoRA backup, and quantized GGUFs ==="
 IFS=',' read -r -a Q_ARR <<< "$QUANTS"
 for q in "${Q_ARR[@]}"; do
   "$COLAB_PY" "$SCRIPT_DIR/colab_stream_download.py" "$SESS" "content/ghost_agent/out/eval40_${SLUG}_${q}.json" "$OUT/eval40_${SLUG}_${q}.json" || true
+  "$COLAB_PY" "$SCRIPT_DIR/colab_stream_download.py" "$SESS" "content/ghost_agent/out/eval_compiler_${SLUG}_${q}.json" "$OUT/eval_compiler_${SLUG}_${q}.json" || true
   "$COLAB_PY" "$SCRIPT_DIR/colab_stream_download.py" "$SESS" "content/ghost_agent/out/${SLUG}-${q}.gguf" "$OUT/${SLUG}-${q}.gguf"
 done
 ls -lh "$OUT"

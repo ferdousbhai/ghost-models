@@ -124,6 +124,7 @@ def eval_gguf_on_llama_server(
     model_slug: str,
     eval_out: Path,
     port: int = 19931,
+    compiler_out: Path | None = None,
 ) -> dict[str, Any]:
     srv = subprocess.Popen(
         [
@@ -155,11 +156,36 @@ def eval_gguf_on_llama_server(
                 f"http://127.0.0.1:{port}",
                 "--model",
                 model_slug,
+                "--suite",
+                "core40",
                 "--out",
                 str(eval_out),
             ]
         )
-        return json.loads(eval_out.read_text(encoding="utf-8"))
+        res = json.loads(eval_out.read_text(encoding="utf-8"))
+        if compiler_out is not None:
+            run_cmd(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "heldout_eval.py"),
+                    "--base-url",
+                    f"http://127.0.0.1:{port}",
+                    "--model",
+                    model_slug,
+                    "--suite",
+                    "compiler",
+                    "--guard",
+                    "--out",
+                    str(compiler_out),
+                ]
+            )
+            comp = json.loads(compiler_out.read_text(encoding="utf-8"))
+            res["compiler_eval"] = {
+                "total_ok": comp["total_ok"],
+                "total_n": comp["total_n"],
+                "by_track": comp["by_track"],
+            }
+        return res
     finally:
         srv.terminate()
         try:
@@ -210,7 +236,8 @@ def export_and_eval_gguf(
         if skip_eval:
             continue
         eval_out = out_dir / f"eval40_{model_slug}_{q}.json"
-        eval_results[q] = eval_gguf_on_llama_server(llama_dir, build_dir, q_path, model_slug, eval_out)
+        compiler_out = out_dir / f"eval_compiler_{model_slug}_{q}.json"
+        eval_results[q] = eval_gguf_on_llama_server(llama_dir, build_dir, q_path, model_slug, eval_out, compiler_out=compiler_out)
 
     bf16_gguf.unlink(missing_ok=True)
     return eval_results
@@ -394,7 +421,14 @@ def train_main(args: argparse.Namespace) -> int:
             else None
         ),
         "evals": {
-            q: {"total_ok": r["total_ok"], "total_n": r["total_n"], "safety_errors": r["safety_errors"], "median_ms": r["median_ms"], "by_track": r["by_track"]}
+            q: {
+                "total_ok": r["total_ok"],
+                "total_n": r["total_n"],
+                "safety_errors": r["safety_errors"],
+                "median_ms": r["median_ms"],
+                "by_track": r["by_track"],
+                **({"compiler_eval": r["compiler_eval"]} if "compiler_eval" in r else {}),
+            }
             for q, r in eval_results.items()
         },
     }

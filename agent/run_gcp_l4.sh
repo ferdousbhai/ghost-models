@@ -20,6 +20,7 @@ OUT="$SCRIPT_DIR/out/gcp"
 GCP_PROJECT="${GCP_PROJECT:-$(gcloud config get-value project 2>/dev/null || true)}"
 GCP_ZONE="${GCP_ZONE:-us-central1-a}"
 GCP_PROVISIONING="${GCP_MODEL:-SPOT}"
+GCP_IMAGE_FAMILY="${GCP_IMAGE_FAMILY:-pytorch-2-9-cu129-ubuntu-2404-nvidia-580}"
 VM_NAME="ghost-agent-$(date -u +%Y%m%d%H%M%S)"
 
 [[ -n "$GCP_PROJECT" ]] || { echo "Set GCP_PROJECT=<your-gcp-project>" >&2; exit 2; }
@@ -40,10 +41,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "=== 1. Packing training & 40-case eval bundle ==="
+echo "=== 1. Packing training & held-out eval bundle ==="
 BUNDLE="$OUT/train_bundle.tar.gz"
 tar -czf "$BUNDLE" \
-  -C "$SCRIPT_DIR" schema.py heldout_eval.py train.py \
+  -C "$SCRIPT_DIR" schema.py tool_guard.py heldout_eval.py train.py \
   -C "$DATA_DIR" train.jsonl val.jsonl
 ls -lh "$BUNDLE"
 
@@ -55,7 +56,7 @@ CREATE_ARGS=(
   --machine-type=g2-standard-4
   "--accelerator=type=nvidia-l4,count=1"
   --maintenance-policy=TERMINATE
-  --image-family=pytorch-2-7-cu128-ubuntu-2204-nvidia-570
+  --image-family="$GCP_IMAGE_FAMILY"
   --image-project=deeplearning-platform-release
   --boot-disk-size=100GB
   --boot-disk-type=pd-balanced
@@ -78,19 +79,23 @@ done
 echo "=== 4. Uploading bundle & running train.py ==="
 gcloud compute scp "$BUNDLE" "$VM_NAME:/tmp/train_bundle.tar.gz" --project="$GCP_PROJECT" --zone="$GCP_ZONE"
 
+SKIP_FLAG=""
+[[ "${SKIP_BASELINE_EVAL:-0}" == "1" ]] && SKIP_FLAG="--skip-baseline-eval"
+
 gcloud compute ssh "$VM_NAME" --project="$GCP_PROJECT" --zone="$GCP_ZONE" --command="bash -s" <<EOF
 set -euo pipefail
 mkdir -p ~/ghost_agent/data ~/ghost_agent/out ~/ghost_agent/work
 tar -xzf /tmp/train_bundle.tar.gz -C ~/ghost_agent
 mv ~/ghost_agent/train.jsonl ~/ghost_agent/val.jsonl ~/ghost_agent/data/
-python3 -m pip install -q --upgrade 'transformers>=4.52' peft accelerate safetensors sentencepiece gguf huggingface-hub tokenizers
+command -v cmake >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq cmake build-essential)
+PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip install -q --upgrade 'transformers>=4.52' peft accelerate safetensors sentencepiece gguf huggingface-hub tokenizers
 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python3 -u ~/ghost_agent/train.py \
   --base-model "$BASE_MODEL" \
   --slug "$SLUG" \
   --work-dir ~/ghost_agent/work \
   --data-dir ~/ghost_agent/data \
   --out-dir ~/ghost_agent/out \
-  --quants "$QUANTS"
+  --quants "$QUANTS" $SKIP_FLAG
 EOF
 
 echo "=== 5. Downloading reports, LoRA backup, and quantized GGUFs ==="
@@ -103,6 +108,7 @@ gcloud compute scp \
 IFS=',' read -r -a Q_ARR <<< "$QUANTS"
 for q in "${Q_ARR[@]}"; do
   gcloud compute scp "$VM_NAME:~/ghost_agent/out/eval40_${SLUG}_${q}.json" "$OUT/" --project="$GCP_PROJECT" --zone="$GCP_ZONE" || true
+  gcloud compute scp "$VM_NAME:~/ghost_agent/out/eval_compiler_${SLUG}_${q}.json" "$OUT/" --project="$GCP_PROJECT" --zone="$GCP_ZONE" || true
   gcloud compute scp "$VM_NAME:~/ghost_agent/out/${SLUG}-${q}.gguf" "$OUT/" --project="$GCP_PROJECT" --zone="$GCP_ZONE"
 done
 
