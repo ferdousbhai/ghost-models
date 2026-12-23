@@ -34,7 +34,7 @@ trap cleanup EXIT
 echo "=== 1. Packing training & held-out eval bundle ==="
 BUNDLE="$OUT/train_bundle.tar.gz"
 tar -czf "$BUNDLE" \
-  -C "$SCRIPT_DIR" schema.py tool_guard.py heldout_eval.py train.py \
+  -C "$SCRIPT_DIR" schema.py tool_guard.py heldout_eval.py episode_eval.py train.py \
   -C "$DATA_DIR" train.jsonl val.jsonl
 ls -lh "$BUNDLE"
 
@@ -170,6 +170,7 @@ IFS=',' read -r -a Q_ARR <<< "$QUANTS"
 for q in "${Q_ARR[@]}"; do
   "$COLAB_PY" "$SCRIPT_DIR/colab_stream_download.py" "$SESS" "content/ghost_agent/out/eval40_${SLUG}_${q}.json" "$OUT/eval40_${SLUG}_${q}.json" || true
   "$COLAB_PY" "$SCRIPT_DIR/colab_stream_download.py" "$SESS" "content/ghost_agent/out/eval_compiler_${SLUG}_${q}.json" "$OUT/eval_compiler_${SLUG}_${q}.json" || true
+  "$COLAB_PY" "$SCRIPT_DIR/colab_stream_download.py" "$SESS" "content/ghost_agent/out/eval_episodes_${SLUG}_${q}.json" "$OUT/eval_episodes_${SLUG}_${q}.json" || true
   "$COLAB_PY" "$SCRIPT_DIR/colab_stream_download.py" "$SESS" "content/ghost_agent/out/${SLUG}-${q}.gguf" "$OUT/${SLUG}-${q}.gguf"
 done
 ls -lh "$OUT"

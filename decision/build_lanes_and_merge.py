@@ -114,7 +114,7 @@ def load_extra_lanes_shards(extra_paths, idx, seen):
                 dropped["json_err"] += 1
                 continue
             task = r.get("task")
-            if task in ("ambient", "relevance", "general_replay"):
+            if task in ("ambient", "relevance", "general_replay", "tool_veto"):
                 dropped["non_lanes_skipped"] += 1
                 continue
             if task is not None and task != "lanes":

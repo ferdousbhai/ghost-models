@@ -52,7 +52,7 @@ class TestGhostAgentFlywheel(unittest.TestCase):
                         {"type": "text", "text": "I could not search mail."},
                     ],
                 },
-                {"type": "user", "lane": "l1", "at": "2026-12-20T10:00:20Z", "text": "No, that's wrong, check icloud instead for 555-867-5309"},
+                {"type": "user", "lane": "l1", "at": "2026-12-20T10:00:20Z", "text": "No, that's wrong, check icloud instead for 555-867-5309 and +14375550199 order W1234567890"},
                 # Probe turns must be ignored
                 {"type": "user", "lane": "l2", "at": "2026-12-20T11:00:00Z", "text": "Reply with exactly OK"},
                 {"type": "assistant", "lane": "l2", "at": "2026-12-20T11:00:01Z", "error": "timeout"},
@@ -72,6 +72,9 @@ class TestGhostAgentFlywheel(unittest.TestCase):
             self.assertNotIn("/home/x/secrets.txt", blob)
             self.assertNotIn("AIzaSy", blob)
             self.assertNotIn("555-867-5309", blob)
+            self.assertNotIn("+14375550199", blob)
+            self.assertNotIn("W1234567890", blob)
+            self.assertIn("<ORDER_ID>", blob)
             self.assertIn("<EMAIL_1>", blob)
             self.assertIn("<HOME_PATH>", blob)
             self.assertIn("<SECRET>", blob)

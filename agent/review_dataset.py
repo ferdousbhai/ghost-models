@@ -119,6 +119,8 @@ HTML_TEMPLATE = r"""<!doctype html>
     <select id="toolFilter">
       <option value="all">All rows</option>
       <option value="any_tool">With tool calls</option>
+      <option value="multi_tool">2+ tool calls</option>
+      <option value="multi_turn">2+ user turns</option>
       <option value="no_tool">No tool calls</option>
       <option value="bash">Calls bash</option>
       <option value="edit_file">Calls edit_file</option>
@@ -180,6 +182,18 @@ function rowBlob(r) {
   return r._blob;
 }
 
+function rowToolCount(r) {
+  let n = 0;
+  for (const m of r.messages || []) n += (m.tool_calls || []).length;
+  return n;
+}
+
+function rowUserTurns(r) {
+  let n = 0;
+  for (const m of r.messages || []) if (m.role === 'user') n++;
+  return n;
+}
+
 function filteredRows() {
   const q = state.q.trim().toLowerCase();
   return ROWS.filter(r => {
@@ -187,6 +201,8 @@ function filteredRows() {
     if (state.track !== 'all' && (r.track || 'unknown') !== state.track) return false;
     const tools = rowTools(r);
     if (state.tool === 'any_tool' && tools.size === 0) return false;
+    if (state.tool === 'multi_tool' && rowToolCount(r) < 2) return false;
+    if (state.tool === 'multi_turn' && rowUserTurns(r) < 2) return false;
     if (state.tool === 'no_tool' && tools.size > 0) return false;
     if ((state.tool === 'bash' || state.tool === 'edit_file' || state.tool === 'ask_question') && !tools.has(state.tool)) return false;
     if (state.tool === 'tool_guard' && !rowBlob(r).includes('[tool_guard:')) return false;
@@ -286,7 +302,8 @@ function render() {
   if (state.page >= pages) state.page = Math.max(0, pages - 1);
   const slice = rows.slice(state.page * PAGE_SIZE, (state.page + 1) * PAGE_SIZE);
   if (state.focus >= slice.length) state.focus = Math.max(0, slice.length - 1);
-  document.getElementById('stats').textContent = `${rows.length} / ${ROWS.length} rows` + (state.sampleIds ? ' (random sample)' : '');
+  const withTools = rows.filter(r => rowToolCount(r) > 0).length;
+  document.getElementById('stats').textContent = `${rows.length} / ${ROWS.length} rows (${withTools} with tools)` + (state.sampleIds ? ' (random sample)' : '');
   renderPager(document.getElementById('pagerTop'), rows.length, pages);
   renderPager(document.getElementById('pagerBot'), rows.length, pages);
   const list = document.getElementById('list');
@@ -371,6 +388,14 @@ def load_rows(raw_dir: Path) -> list[dict[str, Any]]:
             obj = json.loads(ln)
             obj["_file"] = path.name
             rows.append(obj)
+    # Show tool-using tracks first so Page 1 isn't dominated by alphabetical no-tool chat shards.
+    rows.sort(
+        key=lambda r: (
+            0 if any(m.get("tool_calls") for m in r.get("messages", [])) else 1,
+            str(r.get("track") or ""),
+            str(r.get("id") or ""),
+        )
+    )
     return rows
 
 

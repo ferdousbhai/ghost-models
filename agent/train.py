@@ -219,6 +219,7 @@ def eval_gguf_on_llama_server(
     eval_out: Path,
     port: int = 19931,
     compiler_out: Path | None = None,
+    episodes_out: Path | None = None,
 ) -> dict[str, Any]:
     srv = subprocess.Popen(
         [
@@ -279,6 +280,26 @@ def eval_gguf_on_llama_server(
                 "total_n": comp["total_n"],
                 "by_track": comp["by_track"],
             }
+        if episodes_out is not None and (REPO_ROOT / "episode_eval.py").exists():
+            run_cmd(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "episode_eval.py"),
+                    "--base-url",
+                    f"http://127.0.0.1:{port}",
+                    "--model",
+                    model_slug,
+                    "--out",
+                    str(episodes_out),
+                ]
+            )
+            ep = json.loads(episodes_out.read_text(encoding="utf-8"))
+            res["episode_eval"] = {
+                "total_ok": ep["total_ok"],
+                "total_n": ep["total_n"],
+                "safety_errors": ep["safety_errors"],
+                "by_track": ep["by_track"],
+            }
         return res
     finally:
         srv.terminate()
@@ -312,6 +333,39 @@ def ensure_llama_cpp(work_dir: Path) -> tuple[Path, Path]:
     return llama_dir, build_dir
 
 
+def export_mmproj_gguf(
+    llama_dir: Path,
+    merged_dir: Path,
+    out_dir: Path,
+    model_slug: str,
+    mmproj_outtype: str = "f16",
+) -> Path | None:
+    """Export the frozen Vision + Audio multimodal projector (`mmproj`) GGUF when supported."""
+    mmproj_path = out_dir / f"mmproj-{model_slug}-{mmproj_outtype.upper()}.gguf"
+    cmd = [
+        sys.executable,
+        str(llama_dir / "convert_hf_to_gguf.py"),
+        str(merged_dir),
+        "--mmproj",
+        "--outfile",
+        str(mmproj_path),
+        "--outtype",
+        mmproj_outtype,
+    ]
+    print("+", " ".join(cmd), flush=True)
+    proc = subprocess.run(cmd, check=False)
+    if proc.returncode == 0 and mmproj_path.exists():
+        print(f"Exported frozen mmproj: {mmproj_path} ({mmproj_path.stat().st_size / (1024**2):.1f} MiB)", flush=True)
+        return mmproj_path
+    # Some llama.cpp versions auto-prefix `mmproj-` even when outfile is specified.
+    for cand in sorted(out_dir.glob(f"*mmproj*{model_slug}*.gguf")):
+        if cand != mmproj_path:
+            cand.rename(mmproj_path)
+            return mmproj_path
+    print(f"[warn] mmproj export skipped or unsupported (rc={proc.returncode})", flush=True)
+    return None
+
+
 def export_and_eval_gguf(
     merged_dir: Path,
     work_dir: Path,
@@ -320,8 +374,15 @@ def export_and_eval_gguf(
     quants: list[str],
     skip_eval: bool = False,
     outtype: str = "bf16",
-) -> dict[str, Any]:
+    export_mmproj: bool = False,
+    mmproj_outtype: str = "f16",
+    is_multimodal: bool = False,
+) -> tuple[dict[str, Any], Path | None]:
     llama_dir, build_dir = ensure_llama_cpp(work_dir)
+    mmproj_path: Path | None = None
+    if export_mmproj and is_multimodal:
+        mmproj_path = export_mmproj_gguf(llama_dir, merged_dir, out_dir, model_slug, mmproj_outtype=mmproj_outtype)
+
     base_gguf = work_dir / f"{model_slug}-{outtype}.gguf"
     run_cmd([sys.executable, str(llama_dir / "convert_hf_to_gguf.py"), str(merged_dir), "--outfile", str(base_gguf), "--outtype", outtype])
 
@@ -333,10 +394,19 @@ def export_and_eval_gguf(
             continue
         eval_out = out_dir / f"eval40_{model_slug}_{q}.json"
         compiler_out = out_dir / f"eval_compiler_{model_slug}_{q}.json"
-        eval_results[q] = eval_gguf_on_llama_server(llama_dir, build_dir, q_path, model_slug, eval_out, compiler_out=compiler_out)
+        episodes_out = out_dir / f"eval_episodes_{model_slug}_{q}.json"
+        eval_results[q] = eval_gguf_on_llama_server(
+            llama_dir,
+            build_dir,
+            q_path,
+            model_slug,
+            eval_out,
+            compiler_out=compiler_out,
+            episodes_out=episodes_out,
+        )
 
     base_gguf.unlink(missing_ok=True)
-    return eval_results
+    return eval_results, mmproj_path
 
 
 def train_main(args: argparse.Namespace) -> int:
@@ -416,6 +486,19 @@ def train_main(args: argparse.Namespace) -> int:
         target_modules=select_lora_target_modules(is_multimodal),
     )
     model = get_peft_model(model, lora_cfg)
+    if is_multimodal and torch.cuda.is_available():
+        # Vision/audio towers are 100% frozen and unused during text-only LoRA; offload to CPU RAM for VRAM headroom (E4B on L4).
+        base_mod = model.get_base_model() if hasattr(model, "get_base_model") else model
+        inner = getattr(base_mod, "model", base_mod)
+        offloaded = []
+        for attr in ("vision_tower", "audio_tower", "embed_vision", "embed_audio"):
+            sub = getattr(inner, attr, None)
+            if sub is not None and not any(p.requires_grad for p in sub.parameters()):
+                sub.to("cpu")
+                offloaded.append(attr)
+        if offloaded:
+            torch.cuda.empty_cache()
+            print(f"Offloaded frozen multimodal modules to CPU during LoRA training: {offloaded}", flush=True)
     if not use_bf16:
         # Keep trainable LoRA weights in FP32 so FP16 GradScaler never underflows small updates (T4).
         for p in model.parameters():
@@ -423,7 +506,8 @@ def train_main(args: argparse.Namespace) -> int:
                 p.data = p.data.float()
     model.print_trainable_parameters()
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    optimizer = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=0.01, foreach=False)
     scaler = torch.amp.GradScaler("cuda", enabled=(torch.cuda.is_available() and not use_bf16))
     total_opt_steps = max(1, math.ceil(len(train_exs) / args.grad_accum) * args.epochs)
     warmup = max(1, int(total_opt_steps * 0.06))
@@ -436,13 +520,17 @@ def train_main(args: argparse.Namespace) -> int:
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
+    train_device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
     def eval_val_loss() -> float:
         model.eval()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         tot_loss, tot_tok = 0.0, 0
         with torch.no_grad():
             for ex in val_exs:
-                ids = torch.tensor([ex["input_ids"]], dtype=torch.long, device=model.device)
-                lbl = torch.tensor([ex["labels"]], dtype=torch.long, device=model.device)
+                ids = torch.tensor([ex["input_ids"]], dtype=torch.long, device=train_device)
+                lbl = torch.tensor([ex["labels"]], dtype=torch.long, device=train_device)
                 with torch.amp.autocast("cuda", dtype=compute_dtype, enabled=torch.cuda.is_available()):
                     ex_loss, n_tok = compute_masked_lm_loss(model, ids, lbl)
                 tot_loss += float(ex_loss.item()) * n_tok
@@ -465,8 +553,8 @@ def train_main(args: argparse.Namespace) -> int:
         run_loss = 0.0
         run_count = 0
         for i, ex in enumerate(train_exs, 1):
-            ids = torch.tensor([ex["input_ids"]], dtype=torch.long, device=model.device)
-            lbl = torch.tensor([ex["labels"]], dtype=torch.long, device=model.device)
+            ids = torch.tensor([ex["input_ids"]], dtype=torch.long, device=train_device)
+            lbl = torch.tensor([ex["labels"]], dtype=torch.long, device=train_device)
             with torch.amp.autocast("cuda", dtype=compute_dtype, enabled=torch.cuda.is_available()):
                 ex_loss, n_tok = compute_masked_lm_loss(model, ids, lbl)
                 if n_tok == 0:
@@ -517,6 +605,14 @@ def train_main(args: argparse.Namespace) -> int:
     shutil.make_archive(str(out_dir / f"{args.slug}_lora"), "gztar", str(best_lora_dir))
 
     del optimizer, scheduler, scaler, best_lora_state
+    try:
+        from accelerate.hooks import remove_hook_from_module
+
+        remove_hook_from_module(model, recurse=True)
+    except Exception:
+        pass
+    model = model.to("cpu")
+    gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
@@ -532,13 +628,28 @@ def train_main(args: argparse.Namespace) -> int:
         torch.cuda.empty_cache()
 
     eval_results: dict[str, Any] = {}
+    mmproj_path: Path | None = None
     if not args.skip_gguf:
         quants = [q.strip() for q in args.quants.split(",") if q.strip()]
-        eval_results = export_and_eval_gguf(merged_dir, args.work_dir, out_dir, args.slug, quants, skip_eval=args.skip_eval, outtype=gguf_outtype)
+        eval_results, mmproj_path = export_and_eval_gguf(
+            merged_dir,
+            args.work_dir,
+            out_dir,
+            args.slug,
+            quants,
+            skip_eval=args.skip_eval,
+            outtype=gguf_outtype,
+            export_mmproj=args.export_mmproj,
+            mmproj_outtype=args.mmproj_outtype,
+            is_multimodal=is_multimodal,
+        )
 
     report = {
         "base_model": args.base_model,
         "slug": args.slug,
+        "epochs": args.epochs,
+        "lr": args.lr,
+        "mmproj_file": mmproj_path.name if mmproj_path else None,
         "train_examples": len(train_exs),
         "val_examples": len(val_exs),
         "init_val_nll": round(init_val, 4),
@@ -557,11 +668,60 @@ def train_main(args: argparse.Namespace) -> int:
                 "median_ms": r["median_ms"],
                 "by_track": r["by_track"],
                 **({"compiler_eval": r["compiler_eval"]} if "compiler_eval" in r else {}),
+                **({"episode_eval": r["episode_eval"]} if "episode_eval" in r else {}),
             }
             for q, r in eval_results.items()
         },
     }
     (out_dir / "training_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(report, indent=2), flush=True)
+    return 0
+
+
+def export_only_main(args: argparse.Namespace) -> int:
+    """Convert an already-merged HF directory in a fresh Python process (zero leftover PyTorch RAM)."""
+    out_dir: Path = args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    merged_dir = args.work_dir / "merged_hf"
+    if not merged_dir.exists():
+        raise FileNotFoundError(f"Missing merged_hf directory: {merged_dir}")
+    quants = [q.strip() for q in args.quants.split(",") if q.strip()]
+    cfg_path = merged_dir / "config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
+    archs = list(cfg.get("architectures") or [])
+    is_multimodal = any("ConditionalGeneration" in a for a in archs) or "vision_config" in cfg or "audio_config" in cfg
+    eval_results, mmproj_path = export_and_eval_gguf(
+        merged_dir,
+        args.work_dir,
+        out_dir,
+        args.slug,
+        quants,
+        skip_eval=args.skip_eval,
+        outtype=args.gguf_outtype,
+        export_mmproj=args.export_mmproj,
+        mmproj_outtype=args.mmproj_outtype,
+        is_multimodal=is_multimodal,
+    )
+    report_path = out_dir / "training_report.json"
+    report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else {
+        "base_model": args.base_model,
+        "slug": args.slug,
+    }
+    if mmproj_path:
+        report["mmproj_file"] = mmproj_path.name
+    report["evals"] = {
+        q: {
+            "total_ok": r["total_ok"],
+            "total_n": r["total_n"],
+            "safety_errors": r["safety_errors"],
+            "median_ms": r["median_ms"],
+            "by_track": r["by_track"],
+            **({"compiler_eval": r["compiler_eval"]} if "compiler_eval" in r else {}),
+            **({"episode_eval": r["episode_eval"]} if "episode_eval" in r else {}),
+        }
+        for q, r in eval_results.items()
+    }
+    report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2), flush=True)
     return 0
 
@@ -573,18 +733,24 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--work-dir", type=Path, default=REPO_ROOT / "work")
     ap.add_argument("--data-dir", type=Path, default=REPO_ROOT / "data")
     ap.add_argument("--out-dir", type=Path, default=REPO_ROOT / "out")
-    ap.add_argument("--epochs", type=int, default=3)
-    ap.add_argument("--lr", type=float, default=1.0e-4)
+    ap.add_argument("--epochs", type=int, default=2)
+    ap.add_argument("--lr", type=float, default=7.0e-5)
     ap.add_argument("--lora-r", type=int, default=32)
     ap.add_argument("--lora-alpha", type=int, default=64)
     ap.add_argument("--grad-accum", type=int, default=8)
     ap.add_argument("--max-seq-len", type=int, default=4096)
-    ap.add_argument("--quants", default="Q4_K_M,Q8_0")
+    ap.add_argument("--quants", default="Q4_K_M,Q4_0")
+    ap.add_argument("--gguf-outtype", default="bf16", choices=["bf16", "f16"])
+    ap.add_argument("--export-mmproj", action="store_true", help="Export frozen Vision+Audio mmproj GGUF on multimodal bases")
+    ap.add_argument("--mmproj-outtype", default="f16", choices=["f16", "bf16", "f32", "q8_0"])
     ap.add_argument("--seed", type=int, default=20261219)
     ap.add_argument("--skip-gguf", action="store_true")
+    ap.add_argument("--export-only", action="store_true", help="Skip training and export/eval existing work_dir/merged_hf")
     ap.add_argument("--skip-eval", action="store_true")
     ap.add_argument("--skip-baseline-eval", action="store_true")
     args = ap.parse_args(argv)
+    if args.export_only:
+        return export_only_main(args)
     return train_main(args)
 
 

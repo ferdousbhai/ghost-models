@@ -263,12 +263,19 @@ def main(argv=None):
     if args.candidate:
         cand_report = json.loads(args.candidate.read_text())
     elif args.eval100 and args.lanes60:
+        raw100 = json.loads(args.eval100.read_text())
+        raw60 = json.loads(args.lanes60.read_text())
         cand_report = {
-            "eval100": json.loads(args.eval100.read_text()),
-            "lanes60": json.loads(args.lanes60.read_text()),
+            "eval100": raw100["summary"] if "summary" in raw100 else raw100,
+            "lanes60": raw60["summary"] if "summary" in raw60 else raw60,
         }
         if args.eval40:
-            cand_report["eval40"] = json.loads(args.eval40.read_text())
+            raw40 = json.loads(args.eval40.read_text())
+            cand_report["eval40"] = {
+                "ok": raw40.get("ok", raw40.get("total_ok", 0)),
+                "total": raw40.get("total", 0),
+                "crit": raw40.get("crit", raw40.get("critical_false_auto_archive", 0)),
+            }
         if args.training_report:
             tr = json.loads(args.training_report.read_text())
             if "calibration" in tr:

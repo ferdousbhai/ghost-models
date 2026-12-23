@@ -13,17 +13,21 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-BASE_MODEL="${1:-Qwen/Qwen3-4B-Instruct-2507}"
-SLUG="${2:-ghost-agent-4b}"
-QUANTS="${3:-Q4_K_M,Q8_0}"
+BASE_MODEL="${1:-google/gemma-4-E4B-it}"
+SLUG="${2:-ghost-agent-e4b}"
+QUANTS="${3:-Q4_K_M,Q4_0}"
 DATA_DIR="${DATA_DIR:-$SCRIPT_DIR/data}"
-OUT="$SCRIPT_DIR/out/gcp"
+OUT="${OUT_DIR:-$SCRIPT_DIR/out/gcp}"
+EPOCHS="${EPOCHS:-2}"
+LR="${LR:-7e-5}"
+EXPORT_MMPROJ="${EXPORT_MMPROJ:-1}"
+MMPROJ_OUTTYPE="${MMPROJ_OUTTYPE:-f16}"
 
 GCP_PROJECT="${GCP_PROJECT:-$(gcloud config get-value project 2>/dev/null || true)}"
 GCP_ZONE="${GCP_ZONE:-}"
 GCP_ZONES="${GCP_ZONES:-asia-southeast1-c,asia-southeast1-b,asia-southeast1-a,asia-northeast1-a,asia-northeast1-c,us-west1-a,us-east1-c,us-central1-b}"
 GCP_PROVISIONING="${GCP_MODEL:-SPOT}"
-GCP_MACHINE_TYPE="${GCP_MACHINE_TYPE:-g2-standard-8}"
+GCP_MACHINE_TYPE="${GCP_MACHINE_TYPE:-g2-standard-12}"
 GCP_IMAGE_FAMILY="${GCP_IMAGE_FAMILY:-pytorch-2-9-cu129-ubuntu-2404-nvidia-580}"
 VM_NAME="ghost-agent-$(date -u +%Y%m%d%H%M%S)"
 ACTIVE_ZONE=""
@@ -85,7 +89,7 @@ gcp_scp_retry() {
 echo "=== 1. Packing training & held-out eval bundle ==="
 BUNDLE="$OUT/train_bundle.tar.gz"
 tar -czf "$BUNDLE" \
-  -C "$SCRIPT_DIR" schema.py tool_guard.py heldout_eval.py train.py \
+  -C "$SCRIPT_DIR" schema.py tool_guard.py heldout_eval.py episode_eval.py train.py \
   -C "$DATA_DIR" train.jsonl val.jsonl
 ls -lh "$BUNDLE"
 
@@ -114,7 +118,7 @@ for prov in "${PROV_CANDIDATES[@]}"; do
       --maintenance-policy=TERMINATE
       --image-family="$GCP_IMAGE_FAMILY"
       --image-project=deeplearning-platform-release
-      --boot-disk-size=100GB
+      --boot-disk-size=120GB
       --boot-disk-type=pd-balanced
       --boot-disk-auto-delete
       --metadata=install-nvidia-driver=True
@@ -148,6 +152,8 @@ gcp_scp_retry "$BUNDLE" "$VM_NAME:/tmp/train_bundle.tar.gz"
 
 SKIP_FLAG=""
 [[ "${SKIP_BASELINE_EVAL:-0}" == "1" ]] && SKIP_FLAG="--skip-baseline-eval"
+MMPROJ_FLAG=""
+[[ "$EXPORT_MMPROJ" == "1" ]] && MMPROJ_FLAG="--export-mmproj --mmproj-outtype $MMPROJ_OUTTYPE"
 
 gcp_ssh --command="bash -s" <<EOF
 set -euo pipefail
@@ -163,13 +169,23 @@ set -e
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 command -v cmake >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq cmake build-essential)
 PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip install -q --upgrade 'transformers>=5.5' 'jinja2>=3.1.6' peft accelerate safetensors sentencepiece gguf huggingface-hub tokenizers
-PYTORCH_ALLOC_CONF=expandable_segments:True python3 -u "\$HOME/ghost_agent/train.py" \
+PYTORCH_ALLOC_CONF=expandable_segments:True PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python3 -u "\$HOME/ghost_agent/train.py" \
+  --base-model "$BASE_MODEL" \
+  --slug "$SLUG" \
+  --epochs "$EPOCHS" \
+  --lr "$LR" \
+  --work-dir "\$HOME/ghost_agent/work" \
+  --data-dir "\$HOME/ghost_agent/data" \
+  --out-dir "\$HOME/ghost_agent/out" \
+  --quants "$QUANTS" --skip-gguf $SKIP_FLAG
+# Fresh Python process releases 100% of PyTorch/glibc heap before 15+ GiB GGUF conversion!
+python3 -u "\$HOME/ghost_agent/train.py" \
   --base-model "$BASE_MODEL" \
   --slug "$SLUG" \
   --work-dir "\$HOME/ghost_agent/work" \
   --data-dir "\$HOME/ghost_agent/data" \
   --out-dir "\$HOME/ghost_agent/out" \
-  --quants "$QUANTS" $SKIP_FLAG
+  --quants "$QUANTS" $MMPROJ_FLAG --export-only
 ls -lh "\$HOME/ghost_agent/out/"
 RUNNER
 chmod +x ~/run_train.sh
@@ -181,7 +197,7 @@ EOF
 echo "=== 5. Monitoring detached GCP L4 job ==="
 LAST_LINES=0
 CONSEC_ERR=0
-DEADLINE=$(( $(date +%s) + 7200 ))
+DEADLINE=$(( $(date +%s) + 10800 ))
 while (( $(date +%s) < DEADLINE )); do
   if OUT_CHUNK="$(gcp_ssh --command="tail -n +$((LAST_LINES + 1)) ~/ghost_agent/out/train.log 2>/dev/null || true" 2>/dev/null)"; then
     CONSEC_ERR=0
@@ -208,10 +224,16 @@ gcp_scp_retry "$VM_NAME:~/ghost_agent/out/training_report.json" "$OUT/training_r
 gcp_scp_retry "$VM_NAME:~/ghost_agent/out/${SLUG}_lora.tar.gz" "$OUT/${SLUG}_lora.tar.gz"
 gcp_scp_retry "$VM_NAME:~/ghost_agent/out/eval40_baseline_Q4_K_M.json" "$OUT/eval40_baseline_Q4_K_M.json" || true
 
+MMPROJ_UP="$(echo "$MMPROJ_OUTTYPE" | tr '[:lower:]' '[:upper:]')"
+if [[ "$EXPORT_MMPROJ" == "1" ]]; then
+  gcp_scp_retry "$VM_NAME:~/ghost_agent/out/mmproj-${SLUG}-${MMPROJ_UP}.gguf" "$OUT/mmproj-${SLUG}-${MMPROJ_UP}.gguf" || true
+fi
+
 IFS=',' read -r -a Q_ARR <<< "$QUANTS"
 for q in "${Q_ARR[@]}"; do
   gcp_scp_retry "$VM_NAME:~/ghost_agent/out/eval40_${SLUG}_${q}.json" "$OUT/eval40_${SLUG}_${q}.json" || true
   gcp_scp_retry "$VM_NAME:~/ghost_agent/out/eval_compiler_${SLUG}_${q}.json" "$OUT/eval_compiler_${SLUG}_${q}.json" || true
+  gcp_scp_retry "$VM_NAME:~/ghost_agent/out/eval_episodes_${SLUG}_${q}.json" "$OUT/eval_episodes_${SLUG}_${q}.json" || true
   gcp_scp_retry "$VM_NAME:~/ghost_agent/out/${SLUG}-${q}.gguf" "$OUT/${SLUG}-${q}.gguf"
 done
 

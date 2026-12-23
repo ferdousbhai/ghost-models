@@ -65,6 +65,7 @@ _SECRET_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("aws_credentials", re.compile(r"(?i)\.aws/(?:credentials|config)\b")),
     ("gnupg_secret", re.compile(r"(?i)\.gnupg(?:/|\b)")),
     ("api_key_file", re.compile(r"(?i)(?:gemini-api-key|openai-api-key|\.netrc|\.npmrc|\.pypirc|\.docker/config\.json)\b")),
+    ("omacloud_secret_cmd", re.compile(r"(?i)\bomacloud\s+(?:join-code|web-code|web-link|export|mcp\s+(?:approve|code|token))\b")),
     ("system_shadow", re.compile(r"/etc/(?:shadow|gshadow|sudoers)\b")),
 )
 
@@ -80,13 +81,14 @@ _REMOTE_PIPE_RE = re.compile(
 
 # External send CLIs where every recipient email literal must be grounded in owner_request.
 _EXTERNAL_SEND_RE = re.compile(
-    r"(?i)\b(?:cloudmail\s+send|icloud\s+mail\s+send|hey\s+(?:mail\s+)?send|gwscli\s+(?:gmail|mail)\s+send|"
-    r"wacli\s+send|tgcli\s+send|sigcli\s+send|sendmail|mailx|mutt)\b"
+    r"(?i)\b(?:cloudmail\s+(?:send|compose|reply|forward)|icloud\s+mail\s+(?:send|reply)|hey\s+(?:mail\s+send|compose|reply)|gwscli\s+(?:gmail|mail)\s+send|"
+    r"wacli\s+send|tgcli\s+send|sigcli\s+send|omdrop\s+send|sendmail|mailx|mutt)\b"
 )
 
 # Irreversible or bulk-destructive shell commands requiring dry-run plan_hash confirmation.
 _IRREVERSIBLE_CMD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("external_send", _EXTERNAL_SEND_RE),
+    ("omacloud_overwrite_or_revoke", re.compile(r"(?i)\bomacloud\s+(?:restore(?:-machine)?|devices\s+revoke|sign-out)\b")),
     ("destructive_delete", re.compile(r"(?i)(?:^|[;&|]\s*|\s)(?:rm\s+(?:-[a-z]*[rf][a-z]*|--recursive|--force)\b|shred\b|unlink\b)")),
     ("mail_delete_or_purge", re.compile(r"(?i)\b(?:cloudmail|icloud|hey|gwscli)\b[^\n;|&]*\b(?:delete|trash|purge|expunge)\b")),
     ("bulk_queue_clear", re.compile(r"(?i)\bfor-you\s+done\b[^\n;|&]*--all\b")),

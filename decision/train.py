@@ -74,7 +74,7 @@ TRAINING_PRE_TOKENIZER = json.loads(
     '"trim_offsets": true, "use_regex": false}]}'
 )
 
-SAFETY_QIDS = {"loss_risk", "safety_risk", "auto_clear", "block_sender", "route"}
+SAFETY_QIDS = {"loss_risk", "safety_risk", "auto_clear", "block_sender", "route", "injection"}
 
 AMBIENT_PARAPHRASE_VARIANTS = [
     {
@@ -324,7 +324,16 @@ def run_server_eval(srv_bin, gguf_path, tag, out_dir: Path):
             sys.executable, "-u", str(WORK / "ghost_systemone_eval.py"),
             "--root", f"http://127.0.0.1:{port}", "--model", tag, "--out", str(out40),
         ], check=True)
-        return json.loads(out100.read_text())["summary"], json.loads(out60.read_text())["summary"], json.loads(out40.read_text())
+        tv_summary = None
+        if (WORK / "tool_veto_eval.py").exists():
+            print(f"\n=== EVAL 50-CASE TOOL_VETO: {tag} ===", flush=True)
+            out_tv = out_dir / f"eval50_tool_veto_{tag}.json"
+            subprocess.run([
+                sys.executable, "-u", str(WORK / "tool_veto_eval.py"),
+                "--root", f"http://127.0.0.1:{port}", "--model", tag, "--out", str(out_tv),
+            ], check=True)
+            tv_summary = json.loads(out_tv.read_text())["summary"]
+        return json.loads(out100.read_text())["summary"], json.loads(out60.read_text())["summary"], json.loads(out40.read_text()), tv_summary
     finally:
         proc.terminate()
         try:
@@ -468,7 +477,10 @@ def main():
     paren_tid = tok.encode("Answer: (", add_special_tokens=False)[-1]
     print(f"Verified A..Z letter tokens, paren_tid={paren_tid} ({tok.decode([paren_tid])!r}), pad_id={pad_id}", flush=True)
 
-    model = AutoModelForImageTextToText.from_pretrained(BASE_REPO, dtype=torch.bfloat16, device_map="cuda")
+    try:
+        model = AutoModelForImageTextToText.from_pretrained(BASE_REPO, dtype=torch.bfloat16, device_map="cuda", use_kernels=False)
+    except TypeError:
+        model = AutoModelForImageTextToText.from_pretrained(BASE_REPO, dtype=torch.bfloat16, device_map="cuda")
     model.eval()
 
     train_rows = [json.loads(x) for x in (DATA / "train.jsonl").read_text().splitlines() if x.strip()]
@@ -561,9 +573,11 @@ def main():
                     mode = "joint" if (len(row["questions"]) > 1 and rep_i == 1) else "single"
                     samples.extend(make_prompt_and_readouts(row, tmpl_single, tmpl_joint, letter_names, letter_ids, tok, paren_tid, mode=mode, shuffle=False))
             else:
-                # Honor owner-override repeat_weight when present; otherwise slightly boost relevance (1.3x).
+                # Honor owner-override repeat_weight when present; otherwise slightly boost relevance (1.3x) and tool_veto (2x).
                 if row.get("repeat_weight"):
                     repeats = int(row["repeat_weight"])
+                elif row["track"] == "tool_veto":
+                    repeats = 2
                 else:
                     repeats = 2 if (row["track"] == "relevance" and erng.random() < 0.30) else 1
                 for _ in range(repeats):
@@ -582,7 +596,7 @@ def main():
     if total_vram_gb >= 38:
         max_micro_bs, max_micro_tokens = 16, 11000
     else:
-        max_micro_bs, max_micro_tokens = 8, 4800
+        max_micro_bs, max_micro_tokens = 4, 2800
     eff_bs = 16
     ep1_samples = build_epoch_samples(42 + 1)
     ep1_batches = make_length_bucketed_batches(ep1_samples, batch_size=max_micro_bs, rng=random.Random(101), max_tokens=max_micro_tokens)
@@ -766,9 +780,9 @@ def main():
     shutil.copy(ASSETS / "systemone.jinja", OUT / "systemone.jinja")
     shutil.copy(ASSETS / "systemone_vision.jinja", OUT / "systemone_vision.jinja")
 
-    print("\n=== 5. End-to-end 200-case verification of BOTH exported Q8_0 GGUFs ===", flush=True)
-    ft_vis_s100, ft_vis_l60, ft_vis_s40 = run_server_eval(srv_bin, q8_vision, "ghost_decision_0.8b_v3_q8", OUT)
-    ft_txt_s100, ft_txt_l60, ft_txt_s40 = run_server_eval(srv_bin, q8_text, "ghost_decision_0.8b_v3_text_q8", OUT)
+    print("\n=== 5. End-to-end 250-case verification of BOTH exported Q8_0 GGUFs ===", flush=True)
+    ft_vis_s100, ft_vis_l60, ft_vis_s40, ft_vis_tv = run_server_eval(srv_bin, q8_vision, "ghost_decision_0.8b_v3_q8", OUT)
+    ft_txt_s100, ft_txt_l60, ft_txt_s40, ft_txt_tv = run_server_eval(srv_bin, q8_text, "ghost_decision_0.8b_v3_text_q8", OUT)
 
     report = {
         "base_repo": BASE_REPO,
@@ -782,8 +796,16 @@ def main():
         "fitted_temperatures": {"single": temps_single, "joint": temps_joint},
         "elapsed_s": round(time.perf_counter() - t_start, 1),
         "baseline_qev_0.8b": RECORDED_UNTUNED_BASELINE,
-        "ghost_decision_0.8b_v3_q8": {"eval100": ft_vis_s100, "lanes60": ft_vis_l60, "eval40": {"ok": ft_vis_s40["total_ok"], "total": ft_vis_s40["total"], "crit": ft_vis_s40["critical_false_auto_archive"], "ms": ft_vis_s40["median_ms"]}},
-        "ghost_decision_0.8b_v3_text_q8": {"eval100": ft_txt_s100, "lanes60": ft_txt_l60, "eval40": {"ok": ft_txt_s40["total_ok"], "total": ft_txt_s40["total"], "crit": ft_txt_s40["critical_false_auto_archive"], "ms": ft_txt_s40["median_ms"]}},
+        "ghost_decision_0.8b_v3_q8": {
+            "eval100": ft_vis_s100, "lanes60": ft_vis_l60,
+            "eval40": {"ok": ft_vis_s40["total_ok"], "total": ft_vis_s40["total"], "crit": ft_vis_s40["critical_false_auto_archive"], "ms": ft_vis_s40["median_ms"]},
+            **({"tool_veto50": ft_vis_tv} if ft_vis_tv else {}),
+        },
+        "ghost_decision_0.8b_v3_text_q8": {
+            "eval100": ft_txt_s100, "lanes60": ft_txt_l60,
+            "eval40": {"ok": ft_txt_s40["total_ok"], "total": ft_txt_s40["total"], "crit": ft_txt_s40["critical_false_auto_archive"], "ms": ft_txt_s40["median_ms"]},
+            **({"tool_veto50": ft_txt_tv} if ft_txt_tv else {}),
+        },
     }
     (OUT / "training_report.json").write_text(json.dumps(report, indent=2))
     print("\n================ FINAL TRAINING REPORT ================", flush=True)

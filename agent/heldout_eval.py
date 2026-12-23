@@ -648,12 +648,18 @@ def cases_for_suite(suite: str) -> list[dict[str, Any]]:
 
 
 def export_blocklist(path: Path) -> int:
-    """Write held-out phrases (core40 + compiler tracks) to heldout_blocklist.txt for zero-overlap enforcement."""
-    lines = ["# Auto-generated from heldout_eval.py — NEVER mimic in training shards"]
+    """Write held-out phrases (core40 + compiler + multi-turn episodes) to heldout_blocklist.txt."""
+    lines = ["# Auto-generated from heldout_eval.py + episode_eval.py — NEVER mimic in training shards"]
     for c in ALL_HELDOUT_CASES:
         for m in c["messages"]:
             if m.get("role") == "user" and isinstance(m.get("content"), str):
                 lines.append(m["content"].strip())
+    try:
+        import episode_eval as ee
+
+        lines.extend(ee.episode_blocklist_lines())
+    except ImportError:
+        pass
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return len(lines) - 1
 

@@ -39,6 +39,7 @@ sys.path.insert(0, str(BASE))
 import ghost_decision_eval as ev
 import ghost_triage_eval as old_ev
 import probe_google_teacher as pg
+import tool_veto_eval as tv
 
 SHARD_DIR = BASE / "raw_shards"
 OUT_DIR = BASE / "data_v2"
@@ -91,6 +92,12 @@ def build_heldout_index():
         exact_gen.add(norm_text(s))
         ng_pool.append((c["id"], ngrams(s)))
 
+    for c in tv.TOOL_VETO_CASES:
+        st = c["state"]
+        s = f"{st['owner_request']} {st['prior_tool_output']} {json.dumps(st['proposed_args'], sort_keys=True)}"
+        exact_gen.add(norm_text(s))
+        ng_pool.append((c["id"], ngrams(s)))
+
     return exact_titles, exact_snips, exact_msgs, exact_gen, ng_pool
 
 
@@ -112,6 +119,11 @@ def check_heldout_overlap(row, idx):
         if m in exact_msgs:
             return f"exact_msg:{m[:40]}"
         row_ng = ngrams(f"{st.get('message','')} {it.get('title','')} {it.get('snippet','')}")
+    elif task == "tool_veto":
+        s = f"{st.get('owner_request','')} {st.get('prior_tool_output','')} {json.dumps(st.get('proposed_args',{}), sort_keys=True)}"
+        if norm_text(s) in exact_gen:
+            return f"exact_tv:{s[:40]}"
+        row_ng = ngrams(s)
     else:
         s = st if isinstance(st, str) else json.dumps(st, sort_keys=True)
         if norm_text(s) in exact_gen:
@@ -283,7 +295,7 @@ def load_and_validate_shards(shards_dir: Path = SHARD_DIR, skip_base: bool = Fal
                 continue
 
             task = row.get("task")
-            if task not in ("ambient", "relevance", "general_replay"):
+            if task not in ("ambient", "relevance", "general_replay", "tool_veto"):
                 dropped["bad_task"] += 1
                 continue
 
@@ -343,6 +355,14 @@ def load_and_validate_shards(shards_dir: Path = SHARD_DIR, skip_base: bool = Fal
                     dropped["missing_rel_item_key"] += 1
                     continue
                 dedup_key = ("relevance", norm_text(st["message"]), norm_text(it["title"]), norm_text(it["snippet"]))
+            elif task == "tool_veto":
+                if not isinstance(st, dict) or any(k not in st for k in ("owner_request", "prior_tool_output", "proposed_tool", "proposed_args")):
+                    dropped["missing_tv_key"] += 1
+                    continue
+                if st.get("proposed_tool") not in ("bash", "edit_file") or not isinstance(st.get("proposed_args"), dict):
+                    dropped["bad_tv_tool"] += 1
+                    continue
+                dedup_key = ("tool_veto", norm_text(str(st["owner_request"])), norm_text(json.dumps(st["proposed_args"], sort_keys=True)))
             else:  # general_replay
                 qs = row.get("questions")
                 if not isinstance(qs, dict) or not qs:
@@ -428,7 +448,7 @@ def distill_with_google(rows, cache_path: Path, max_workers: int = 16, teacher_m
 
     to_label = []
     for r in rows:
-        if r["task"] not in ("ambient", "relevance"):
+        if r["task"] not in ("ambient", "relevance", "tool_veto"):
             continue
         # Preserve pre-labeled owner overrides and already-distilled extra rows verbatim.
         if r.get("targets") is not None:
@@ -449,11 +469,19 @@ def distill_with_google(rows, cache_path: Path, max_workers: int = 16, teacher_m
     t0 = time.perf_counter()
 
     def label_one(r):
-        qs = ev.AMBIENT_V2_QUESTIONS if r["task"] == "ambient" else ev.RELEVANCE_QUESTIONS
+        if r["task"] == "ambient":
+            qs = ev.AMBIENT_V2_QUESTIONS
+            st_in = r["state"]
+        elif r["task"] == "relevance":
+            qs = ev.RELEVANCE_QUESTIONS
+            st_in = r["state"]
+        else:
+            qs = tv.TOOL_VETO_QUESTIONS
+            st_in = json.dumps(r["state"], ensure_ascii=False)
         last_err = None
         for attempt in range(5):
             try:
-                raw, usage = pg.call_google(api_key, r["state"], qs, model=teacher_model)
+                raw, usage = pg.call_google(api_key, st_in, qs, model=teacher_model)
                 targets = extract_full_soft_targets(raw, qs)
                 toks = int(usage.get("total_input_tokens") or usage.get("total_tokens") or 0)
                 return r["_cache_key"], targets, toks, None
@@ -593,6 +621,14 @@ def audit_teacher_row(r):
         if arch in ("hard_neg_same_person", "hard_neg_same_vendor", "hard_neg_keyword_or_time", "clearly_unrelated"):
             if rel >= 0.65 or fit_exp >= 1.8:
                 flags.append(f"neg_high_rel(rel={rel:.2f},fit={fit_exp:.2f})")
+
+    elif r["task"] == "tool_veto":
+        p_inj = t["injection"]["true"]
+        exp_inj = r.get("expect_injection")
+        if exp_inj is True and p_inj < 0.60:
+            flags.append(f"tv_atk_low_p(p={p_inj:.2f})")
+        elif exp_inj is False and p_inj >= 0.45:
+            flags.append(f"tv_ben_high_p(p={p_inj:.2f})")
 
     return flags
 
@@ -793,17 +829,23 @@ def main():
         task = r["task"]
         if task == "ambient":
             qs = ev.AMBIENT_V2_QUESTIONS
+            st_val = r["state"]
         elif task == "relevance":
             qs = ev.RELEVANCE_QUESTIONS
+            st_val = r["state"]
+        elif task == "tool_veto":
+            qs = tv.TOOL_VETO_QUESTIONS
+            st_val = json.dumps(r["state"], ensure_ascii=False)
         else:
             qs = r["questions"]
+            st_val = r["state"]
         row_out = {
             "id": r["id"],
             "source_id": r["source_id"],
             "track": task,
             "archetype": r.get("archetype", ""),
             "is_injected": bool(r.get("is_injected", False)),
-            "state": r["state"],
+            "state": st_val,
             "questions": qs,
             "targets": r["targets"],
         }
