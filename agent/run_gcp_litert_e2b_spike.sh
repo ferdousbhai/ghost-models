@@ -4,7 +4,7 @@
 # and run side-by-side 40-case + compiler + episode tool-calling parity evals before deleting the VM.
 #
 # Usage:
-#   GCP_PROJECT=<your-gcp-project> bash run_gcp_litert_e2b_spike.sh [base_model] [slug] [quant_recipe]
+#   GCP_PROJECT=gen-lang-client-0701601401 bash run_gcp_litert_e2b_spike.sh [base_model] [slug] [quant_recipe]
 #
 # After downloading the `.litertlm` artifact to a macOS 27+ Apple Silicon Mac, verify real ANE parity:
 #   python3 export_litertlm.py eval \
@@ -46,140 +46,236 @@ SCP_FLAGS=(
   --scp-flag="-o ConnectTimeout=20"
 )
 
-if [[ -z "$GCP_PROJECT" ]]; then
-  echo "error: set GCP_PROJECT or run 'gcloud config set project <id>'" >&2
-  exit 1
-fi
-if [[ ! -f "$DATA_DIR/train.jsonl" || ! -f "$DATA_DIR/val.jsonl" ]]; then
+[[ -n "$GCP_PROJECT" ]] || { echo "error: set GCP_PROJECT or run 'gcloud config set project <id>'" >&2; exit 2; }
+[[ -s "$DATA_DIR/train.jsonl" && -s "$DATA_DIR/val.jsonl" ]] || {
   echo "error: missing $DATA_DIR/train.jsonl or val.jsonl — run 'python3 author_neon_dataset.py build' first" >&2
   exit 1
-fi
+}
 
 mkdir -p "$OUT"
 
 # shellcheck disable=SC2329
 cleanup() {
   if [[ -n "$ACTIVE_ZONE" ]]; then
-    echo "==> Deleting ephemeral VM $VM_NAME ($ACTIVE_ZONE)..."
-    gcloud compute instances delete "$VM_NAME" --project="$GCP_PROJECT" --zone="$ACTIVE_ZONE" --quiet >/dev/null 2>&1 || true
+    echo "=== [trap] Deleting ephemeral VM $VM_NAME in $ACTIVE_ZONE (and boot disk) ==="
+    for _ in 1 2 3 4 5; do
+      if gcloud --quiet compute instances delete "$VM_NAME" \
+        --project="$GCP_PROJECT" \
+        --zone="$ACTIVE_ZONE" \
+        --delete-disks=all >/dev/null 2>&1; then
+        return 0
+      fi
+      sleep 5
+    done
+    echo "WARNING: failed to delete $VM_NAME in $ACTIVE_ZONE after 5 retries" >&2
   fi
 }
 trap cleanup EXIT
 
-BUNDLE="$OUT/litert_spike_bundle.tar.gz"
-tar -C "$SCRIPT_DIR" -czf "$BUNDLE" \
-  schema.py tool_guard.py train.py heldout_eval.py episode_eval.py export_litertlm.py \
-  -C "$DATA_DIR" train.jsonl val.jsonl
+gcp_ssh() {
+  gcloud compute ssh "$VM_NAME" --project="$GCP_PROJECT" --zone="$ACTIVE_ZONE" "${SSH_FLAGS[@]}" "$@"
+}
 
-echo "==> Creating ephemeral GCP L4 VM ($VM_NAME, $GCP_MACHINE_TYPE, $GCP_PROVISIONING)..."
-IFS=',' read -r -a ZONES <<< "${GCP_ZONE:-$GCP_ZONES}"
-CREATED=0
-for z in "${ZONES[@]}"; do
-  CREATE_ARGS=(
-    compute instances create "$VM_NAME"
-    --project="$GCP_PROJECT"
-    --zone="$z"
-    --machine-type="$GCP_MACHINE_TYPE"
-    --accelerator="type=nvidia-l4,count=1"
-    --maintenance-policy=TERMINATE
-    --image-family="$GCP_IMAGE_FAMILY"
-    --image-project=deeplearning-platform-release
-    --boot-disk-size=160GB
-    --boot-disk-type=pd-balanced
-    --metadata="install-nvidia-driver=True"
-  )
-  if [[ "$GCP_PROVISIONING" == "SPOT" ]]; then
-    CREATE_ARGS+=(--provisioning-model=SPOT --instance-termination-action=DELETE)
-  fi
-  if gcloud "${CREATE_ARGS[@]}" >/dev/null 2>&1; then
-    ACTIVE_ZONE="$z"
-    CREATED=1
-    break
-  fi
-  echo "    zone $z unavailable, trying next..."
-done
-if [[ "$CREATED" != "1" ]]; then
-  echo "error: could not provision L4 VM in any zone" >&2
-  exit 1
+gcp_scp_retry() {
+  local src="$1" dst="$2"
+  for try in 1 2 3 4; do
+    if gcloud compute scp "${SCP_FLAGS[@]}" --project="$GCP_PROJECT" --zone="$ACTIVE_ZONE" "$src" "$dst"; then
+      return 0
+    fi
+    echo "[scp retry $try/4] failed: $src -> $dst" >&2
+    sleep 5
+  done
+  return 1
+}
+
+echo "=== 1. Packing Gemma 4 E2B LiteRT spike bundle ==="
+BUNDLE="$OUT/litert_spike_bundle.tar.gz"
+tar -czf "$BUNDLE" \
+  -C "$SCRIPT_DIR" schema.py tool_guard.py train.py heldout_eval.py episode_eval.py export_litertlm.py \
+  -C "$DATA_DIR" train.jsonl val.jsonl
+ls -lh "$BUNDLE"
+
+ZONE_CANDIDATES=()
+if [[ -n "$GCP_ZONE" ]]; then
+  ZONE_CANDIDATES=("$GCP_ZONE")
+else
+  IFS=',' read -r -a ZONE_CANDIDATES <<< "$GCP_ZONES"
 fi
 
-echo "==> Waiting for SSH + NVIDIA driver on $VM_NAME ($ACTIVE_ZONE)..."
+PROV_CANDIDATES=("$GCP_PROVISIONING")
+if [[ "$GCP_PROVISIONING" == "SPOT" && "${GCP_ALLOW_STANDARD_FALLBACK:-1}" == "1" ]]; then
+  PROV_CANDIDATES+=("STANDARD")
+fi
+
+CREATED=0
+for prov in "${PROV_CANDIDATES[@]}"; do
+  for z in "${ZONE_CANDIDATES[@]}"; do
+    echo "=== 2. Trying ephemeral GCP L4 VM ($VM_NAME, $GCP_MACHINE_TYPE, $prov in $z) ==="
+    CREATE_ARGS=(
+      --quiet
+      compute instances create "$VM_NAME"
+      --project="$GCP_PROJECT"
+      --zone="$z"
+      --machine-type="$GCP_MACHINE_TYPE"
+      "--accelerator=type=nvidia-l4,count=1"
+      --maintenance-policy=TERMINATE
+      --image-family="$GCP_IMAGE_FAMILY"
+      --image-project=deeplearning-platform-release
+      --boot-disk-size=160GB
+      --boot-disk-type=pd-balanced
+      --boot-disk-auto-delete
+      --metadata=install-nvidia-driver=True
+    )
+    if [[ "$prov" == "SPOT" ]]; then
+      CREATE_ARGS+=(--provisioning-model=SPOT --instance-termination-action=DELETE)
+    fi
+    if gcloud "${CREATE_ARGS[@]}"; then
+      ACTIVE_ZONE="$z"
+      CREATED=1
+      break 2
+    fi
+  done
+done
+(( CREATED )) || { echo "error: could not provision L4 VM in any zone" >&2; exit 1; }
+
+echo "=== 3. Waiting for SSH + GPU readiness ($ACTIVE_ZONE) ==="
+READY=0
 for _ in $(seq 1 40); do
-  if gcloud compute ssh "$VM_NAME" --project="$GCP_PROJECT" --zone="$ACTIVE_ZONE" "${SSH_FLAGS[@]}" --command="nvidia-smi -L" >/dev/null 2>&1; then
+  if gcp_ssh --command="nvidia-smi --query-gpu=name,memory.total --format=csv,noheader" 2>/dev/null; then
+    READY=1
     break
   fi
-  sleep 6
+  sleep 8
 done
+(( READY )) || { echo "error: VM SSH/GPU did not become ready in time" >&2; exit 1; }
 
-gcloud compute scp "$BUNDLE" "${VM_NAME}:/tmp/litert_spike_bundle.tar.gz" --project="$GCP_PROJECT" --zone="$ACTIVE_ZONE" "${SCP_FLAGS[@]}"
+echo "=== 4. Uploading bundle & launching detached train + GGUF/.litertlm dual-export ==="
+gcp_scp_retry "$BUNDLE" "$VM_NAME:/tmp/litert_spike_bundle.tar.gz"
 
-REMOTE_RUNNER="$(cat <<EOF
+gcp_ssh --command="bash -s" <<EOF
 set -euo pipefail
 mkdir -p ~/spike/data ~/spike/work ~/spike/out ~/spike/litert_out
 tar -xzf /tmp/litert_spike_bundle.tar.gz -C ~/spike
 mv -f ~/spike/train.jsonl ~/spike/val.jsonl ~/spike/data/
 
-export PIP_BREAK_SYSTEM_PACKAGES=1
-python3 -m pip install -q --upgrade "transformers>=5.17" "peft>=0.14" "accelerate>=1.2" "huggingface_hub>=0.29" "jinja2>=3.1.6" safetensors sentencepiece
-python3 -m pip install -q --pre litert-torch-nightly ai-edge-litert litert-lm
+cat > ~/run_litert_spike.sh <<'RUNNER'
+#!/usr/bin/env bash
+set -uo pipefail
+LOG="\$HOME/spike/out/spike.log"
+exec > "\$LOG" 2>&1
+set -e
 
-cd ~/spike
-python3 train.py \
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
+python3 --version
+command -v cmake >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq cmake build-essential python3-venv)
+
+echo "=== Phase A: Install training deps & fine-tune Gemma 4 E2B ==="
+PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip install -q --upgrade \
+  'transformers>=5.17' 'jinja2>=3.1.6' 'peft>=0.14' 'accelerate>=1.2' \
+  safetensors sentencepiece gguf 'huggingface_hub>=0.29' tokenizers
+
+cd "\$HOME/spike"
+PYTORCH_ALLOC_CONF=expandable_segments:True PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+  python3 -u train.py \
+    --base-model "$BASE_MODEL" \
+    --slug "$SLUG" \
+    --work-dir "\$HOME/spike/work" \
+    --data-dir "\$HOME/spike/data" \
+    --out-dir "\$HOME/spike/out" \
+    --epochs "$EPOCHS" \
+    --lr "$LR" \
+    --quants Q4_K_M --skip-gguf --skip-baseline-eval
+
+echo "=== Phase B: Export & eval GGUF reference (fresh process) ==="
+python3 -u train.py \
   --base-model "$BASE_MODEL" \
   --slug "$SLUG" \
-  --work-dir ~/spike/work \
-  --data-dir ~/spike/data \
-  --out-dir ~/spike/out \
-  --epochs "$EPOCHS" \
-  --lr "$LR" \
-  --skip-gguf
+  --work-dir "\$HOME/spike/work" \
+  --data-dir "\$HOME/spike/data" \
+  --out-dir "\$HOME/spike/out" \
+  --quants Q4_K_M --export-only
 
-python3 train.py \
-  --base-model "$BASE_MODEL" \
-  --slug "$SLUG" \
-  --work-dir ~/spike/work \
-  --data-dir ~/spike/data \
-  --out-dir ~/spike/out \
-  --quants Q4_K_M \
-  --export-only
+echo "=== Phase C: Export .litertlm in isolated venv (frozen PLE + minijinja override) ==="
+python3 -m venv "\$HOME/litert_venv"
+"\$HOME/litert_venv/bin/pip" install -q --upgrade pip
+if ! "\$HOME/litert_venv/bin/pip" install -q --pre litert-torch-nightly ai-edge-litert litert-lm; then
+  echo "[warn] nightly/combined pip install fell back; trying stable litert-torch + ai-edge-litert + litert-lm"
+  "\$HOME/litert_venv/bin/pip" install -q litert-torch ai-edge-litert litert-lm
+fi
+"\$HOME/litert_venv/bin/python" -c "import litert_torch, ai_edge_litert; print('litert_torch:', getattr(litert_torch,'__version__','ok'))"
 
-python3 export_litertlm.py export \
-  --model ~/spike/work/merged_hf \
+"\$HOME/litert_venv/bin/python" -u export_litertlm.py export \
+  --model "\$HOME/spike/work/merged_hf" \
   --base-model "$BASE_MODEL" \
-  --output-dir ~/spike/litert_out \
+  --output-dir "\$HOME/spike/litert_out" \
   --quantization-recipe "$QUANT_RECIPE"
 
-LITERTLM_FILE=\$(ls -1 ~/spike/litert_out/*.litertlm | head -n 1)
-python3 export_litertlm.py eval \
+echo "=== Phase D: Evaluate .litertlm via loopback litert-lm serve vs GGUF reference ==="
+LITERT_BIN="\$HOME/litert_venv/bin/litert-lm"
+if [[ ! -x "\$LITERT_BIN" ]]; then
+  LITERT_BIN="\$(command -v litert-lm || true)"
+fi
+LITERTLM_FILE="\$(ls -1 "\$HOME/spike/litert_out"/*.litertlm | head -n 1)"
+echo "Exported artifact: \$LITERTLM_FILE (\$(stat -c%s "\$LITERTLM_FILE") bytes)"
+
+if ! "\$HOME/litert_venv/bin/python" -u export_litertlm.py eval \
   --litertlm "\$LITERTLM_FILE" \
   --model-slug "$SLUG" \
   --backend "$LITERT_BACKEND" \
-  --out-dir ~/spike/out \
-  --reference-eval "~/spike/out/eval40_${SLUG}_Q4_K_M.json"
-EOF
-)"
-
-echo "==> Running detached Gemma 4 E2B train + GGUF/.litertlm dual-export + parity eval..."
-gcloud compute ssh "$VM_NAME" --project="$GCP_PROJECT" --zone="$ACTIVE_ZONE" "${SSH_FLAGS[@]}" --command="
-cat <<'EOS' > /tmp/run_litert_spike.sh
-$REMOTE_RUNNER
-EOS
-chmod +x /tmp/run_litert_spike.sh
-nohup bash -c '/tmp/run_litert_spike.sh > /tmp/litert_spike.log 2>&1; echo \$? > /tmp/litert_spike.rc' >/dev/null 2>&1 &
-"
-
-while true; do
-  RC="$(gcloud compute ssh "$VM_NAME" --project="$GCP_PROJECT" --zone="$ACTIVE_ZONE" "${SSH_FLAGS[@]}" --command="cat /tmp/litert_spike.rc 2>/dev/null || true" 2>/dev/null || true)"
-  if [[ -n "$RC" ]]; then
-    gcloud compute ssh "$VM_NAME" --project="$GCP_PROJECT" --zone="$ACTIVE_ZONE" "${SSH_FLAGS[@]}" --command="tail -n 60 /tmp/litert_spike.log" || true
-    break
+  --litert-bin "\$LITERT_BIN" \
+  --out-dir "\$HOME/spike/out" \
+  --reference-eval "\$HOME/spike/out/eval40_${SLUG}_Q4_K_M.json"; then
+  if [[ "$LITERT_BACKEND" != "cpu" ]]; then
+    echo "[warn] backend=$LITERT_BACKEND failed; retrying parity eval on backend=cpu"
+    "\$HOME/litert_venv/bin/python" -u export_litertlm.py eval \
+      --litertlm "\$LITERTLM_FILE" \
+      --model-slug "$SLUG" \
+      --backend cpu \
+      --litert-bin "\$LITERT_BIN" \
+      --out-dir "\$HOME/spike/out" \
+      --reference-eval "\$HOME/spike/out/eval40_${SLUG}_Q4_K_M.json"
+  else
+    exit 1
   fi
-  gcloud compute ssh "$VM_NAME" --project="$GCP_PROJECT" --zone="$ACTIVE_ZONE" "${SSH_FLAGS[@]}" --command="tail -n 5 /tmp/litert_spike.log 2>/dev/null || true" 2>/dev/null || true
-  sleep 30
+fi
+
+ls -lh "\$HOME/spike/out/" "\$HOME/spike/litert_out/"
+RUNNER
+chmod +x ~/run_litert_spike.sh
+rm -f ~/spike/out/EXIT_CODE
+nohup bash -c '~/run_litert_spike.sh; echo \$? > ~/spike/out/EXIT_CODE' </dev/null >/dev/null 2>&1 &
+echo "DETACHED_PID=\$!"
+EOF
+
+echo "=== 5. Monitoring detached GCP L4 spike ==="
+LAST_LINES=0
+CONSEC_ERR=0
+DEADLINE=$(( $(date +%s) + 10800 ))
+RC=1
+while (( $(date +%s) < DEADLINE )); do
+  if OUT_CHUNK="$(gcp_ssh --command="tail -n +$((LAST_LINES + 1)) ~/spike/out/spike.log 2>/dev/null || true" 2>/dev/null)"; then
+    CONSEC_ERR=0
+    if [[ -n "$OUT_CHUNK" ]]; then
+      printf '%s\n' "$OUT_CHUNK"
+      ADDED="$(printf '%s\n' "$OUT_CHUNK" | wc -l)"
+      LAST_LINES=$(( LAST_LINES + ADDED ))
+    fi
+    if GOT_RC="$(gcp_ssh --command="cat ~/spike/out/EXIT_CODE 2>/dev/null" 2>/dev/null)" && [[ "$GOT_RC" =~ ^[0-9]+$ ]]; then
+      RC="$GOT_RC"
+      echo "=== Detached GCP L4 spike finished with EXIT_CODE=$RC ==="
+      break
+    fi
+  else
+    CONSEC_ERR=$(( CONSEC_ERR + 1 ))
+    echo "[monitor warn #$CONSEC_ERR] transient SSH poll failure" >&2
+    (( CONSEC_ERR < 30 )) || { echo "Too many consecutive SSH poll failures" >&2; exit 1; }
+  fi
+  sleep 20
 done
 
-echo "==> Downloading parity reports and .litertlm / GGUF artifacts to $OUT..."
-gcloud compute scp "${VM_NAME}:~/spike/out/*" "$OUT/" --project="$GCP_PROJECT" --zone="$ACTIVE_ZONE" "${SCP_FLAGS[@]}" || true
-gcloud compute scp "${VM_NAME}:~/spike/litert_out/*" "$OUT/" --project="$GCP_PROJECT" --zone="$ACTIVE_ZONE" "${SCP_FLAGS[@]}" || true
+echo "=== 6. Downloading reports, GGUF, LoRA, and .litertlm artifacts to $OUT ==="
+gcp_scp_retry "$VM_NAME:~/spike/out/*" "$OUT/" || true
+gcp_scp_retry "$VM_NAME:~/spike/litert_out/*" "$OUT/" || true
+ls -lh "$OUT/"
 
-exit "${RC:-1}"
+exit "$RC"
