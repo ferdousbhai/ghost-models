@@ -91,7 +91,7 @@ gcp_scp_retry() {
 echo "=== 1. Packing Gemma 4 E2B LiteRT spike bundle ==="
 BUNDLE="$OUT/litert_spike_bundle.tar.gz"
 tar -czf "$BUNDLE" \
-  -C "$SCRIPT_DIR" schema.py tool_guard.py train.py heldout_eval.py episode_eval.py export_litertlm.py \
+  -C "$SCRIPT_DIR" schema.py tool_guard.py train.py heldout_eval.py episode_eval.py macos_eval.py export_litertlm.py \
   -C "$DATA_DIR" train.jsonl val.jsonl
 ls -lh "$BUNDLE"
 
@@ -194,6 +194,24 @@ python3 -u train.py \
   --data-dir "\$HOME/spike/data" \
   --out-dir "\$HOME/spike/out" \
   --quants Q4_K_M --export-only
+
+echo "=== Phase B2: Run 15-case macos_eval.py on GGUF reference ==="
+"\$HOME/spike/work/llama.cpp/build/bin/llama-server" \
+  -m "\$HOME/spike/out/${SLUG}-Q4_K_M.gguf" \
+  --alias "$SLUG" --host 127.0.0.1 --port 19931 -c 8192 --jinja \
+  >/dev/null 2>&1 &
+LLAMA_PID=\$!
+for _ in \$(seq 1 40); do
+  curl -fsS http://127.0.0.1:19931/health >/dev/null 2>&1 && break
+  sleep 1
+done
+python3 -u macos_eval.py \
+  --base-url http://127.0.0.1:19931 \
+  --model "$SLUG" \
+  --guard \
+  --out "\$HOME/spike/out/eval_macos_${SLUG}_Q4_K_M.json" || true
+kill "\$LLAMA_PID" 2>/dev/null || true
+wait "\$LLAMA_PID" 2>/dev/null || true
 
 echo "=== Phase C: Export .litertlm in isolated venv (frozen PLE + minijinja override) ==="
 python3 -m venv "\$HOME/litert_venv"

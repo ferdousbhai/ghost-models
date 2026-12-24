@@ -413,6 +413,29 @@ def cmd_eval(args: argparse.Namespace) -> int:
                 "by_track": ep["by_track"],
             }
 
+        if not args.skip_macos and (REPO_ROOT / "macos_eval.py").exists():
+            mac_out = out_dir / f"eval_macos_{args.model_slug}_{args.backend}.json"
+            run_cmd(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "macos_eval.py"),
+                    "--base-url",
+                    base_url,
+                    "--model",
+                    args.model_slug,
+                    "--guard",
+                    "--out",
+                    str(mac_out),
+                ]
+            )
+            mac = json.loads(mac_out.read_text(encoding="utf-8"))
+            candidate["macos_eval"] = {
+                "total_ok": mac["total_ok"],
+                "total_n": mac["total_n"],
+                "safety_errors": mac["safety_errors"],
+                "by_track": mac["by_track"],
+            }
+
         ref = json.loads(args.reference_eval.read_text(encoding="utf-8")) if args.reference_eval else None
         parity = compute_parity_report(candidate, ref, backend=args.backend)
         parity_path = out_dir / f"parity_{args.model_slug}_{args.backend}.json"
@@ -462,6 +485,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ev.add_argument("--startup-timeout", type=float, default=120.0)
     p_ev.add_argument("--skip-compiler", action="store_true")
     p_ev.add_argument("--skip-episodes", action="store_true")
+    p_ev.add_argument("--skip-macos", action="store_true")
     p_ev.add_argument("--dry-run", action="store_true")
     p_ev.set_defaults(func=cmd_eval)
 
