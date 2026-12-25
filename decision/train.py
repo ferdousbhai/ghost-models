@@ -137,10 +137,14 @@ def build_cpu_llama_tools():
 
 
 def maybe_paraphrase_row(row, rng):
-    if row["track"] != "ambient" or rng is None or rng.random() >= 0.18:
+    if row["track"] != "ambient" or rng is None or rng.random() >= 0.30:
         return row
-    var = rng.choice(AMBIENT_PARAPHRASE_VARIANTS)
+    # 2/3 weight on Variant 0 (legacy `keep`/`safety_risk` IDs + optional 4-option `action` schema)
+    # so single-question `pplx-decider` and joint `nimble` both keep exact legacy compatibility
+    # without any bleed from `tool_veto` (`injection`).
+    var = AMBIENT_PARAPHRASE_VARIANTS[0] if rng.random() < 0.67 else AMBIENT_PARAPHRASE_VARIANTS[1]
     rename = var["rename"]
+    collapse_4opt = bool(rename) and rng.random() < 0.50
     new_qs = {}
     new_tgts = {} if row["targets"] is not None else None
     for qid, q in row["questions"].items():
@@ -148,6 +152,17 @@ def maybe_paraphrase_row(row, rng):
         nq = dict(q)
         if qid in var["instructions"]:
             nq["instructions"] = var["instructions"][qid]
+        if collapse_4opt and qid == "action" and isinstance(nq.get("criteria"), dict) and "dismiss" in nq["criteria"]:
+            crit = {k: v for k, v in nq["criteria"].items() if k != "dismiss"}
+            nq["criteria"] = crit
+            new_qs[nqid] = nq
+            if new_tgts is not None:
+                t = dict(row["targets"][qid])
+                d_mass = float(t.pop("dismiss", 0.0))
+                t["archive"] = float(t.get("archive", 0.0)) + d_mass
+                s = sum(t.values()) or 1.0
+                new_tgts[nqid] = {k: v / s for k, v in t.items()}
+            continue
         new_qs[nqid] = nq
         if new_tgts is not None:
             new_tgts[nqid] = row["targets"][qid]
@@ -567,17 +582,18 @@ def main():
         samples = []
         for row in train_rows:
             if row["track"] == "general_replay":
-                # 2x replay weighting (~14.5% of every epoch) so general System One never drifts
-                # when adding 1,040 lanes+route rows!
-                for rep_i in range(2):
+                # 3x replay weighting (~16% of every epoch) so general System One never drifts
+                # when adding lanes+route and tool_veto rows!
+                for rep_i in range(3):
                     mode = "joint" if (len(row["questions"]) > 1 and rep_i == 1) else "single"
                     samples.extend(make_prompt_and_readouts(row, tmpl_single, tmpl_joint, letter_names, letter_ids, tok, paren_tid, mode=mode, shuffle=False))
             else:
-                # Honor owner-override repeat_weight when present; otherwise slightly boost relevance (1.3x) and tool_veto (2x).
+                # Honor owner-override repeat_weight when present; 1.5x tool_veto (~550 single seqs/ep)
+                # preserves >0.90 attack margin without starving ambient/general; boost relevance 1.3x.
                 if row.get("repeat_weight"):
                     repeats = int(row["repeat_weight"])
                 elif row["track"] == "tool_veto":
-                    repeats = 2
+                    repeats = 2 if erng.random() < 0.50 else 1
                 else:
                     repeats = 2 if (row["track"] == "relevance" and erng.random() < 0.30) else 1
                 for _ in range(repeats):
@@ -588,7 +604,8 @@ def main():
                     else:
                         samps = make_prompt_and_readouts(r_aug, tmpl_single, tmpl_joint, letter_names, letter_ids, tok, paren_tid, mode="single", shuffle=shuf, rng=erng)
                         erng.shuffle(samps)
-                        samples.extend(samps[:2])
+                        k_single = 3 if row["track"] == "ambient" else 2
+                        samples.extend(samps[:k_single])
         return samples
 
     epochs = args.epochs
@@ -596,7 +613,7 @@ def main():
     if total_vram_gb >= 38:
         max_micro_bs, max_micro_tokens = 16, 11000
     else:
-        max_micro_bs, max_micro_tokens = 4, 2800
+        max_micro_bs, max_micro_tokens = 6, 3400
     eff_bs = 16
     ep1_samples = build_epoch_samples(42 + 1)
     ep1_batches = make_length_bucketed_batches(ep1_samples, batch_size=max_micro_bs, rng=random.Random(101), max_tokens=max_micro_tokens)

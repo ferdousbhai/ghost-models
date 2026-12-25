@@ -19,12 +19,12 @@ Dataset, Neon / Google teacher distillation, BF16 LoRA fine-tuning, 200-case `/v
 
 | Path | Owns |
 |---|---|
-| `raw_shards/*.jsonl` | 9 Neon-authored, zero-PII synthetic shards (4,300 rows total) covering `ambient`, `relevance`, `general_replay`, and `lanes` |
+| `raw_shards/*.jsonl` | 10 Neon-authored, zero-PII synthetic shards (4,691 rows total) covering `ambient`, `relevance`, `general_replay`, `tool_veto`, and `lanes` |
 | `heldout_blocklist.txt`, `lanes_heldout_blocklist.txt` | Zero-leakage held-out topic/phrase blocklists for shard authors & overlap guards |
 | `build_dataset.py` | Stage 1–5 builder for `ambient` + `relevance` + `general_replay` (`data_v2/`), teacher safety audit, Clean-Teacher/Noisy-Student injection aug, `--extra-shard` support |
 | `build_lanes_and_merge.py` | `lanes` (`lane` + `route`) builder, audit, injection aug, `--extra-shard` support, and merge with `data_v2/` → unified `data_v3/` |
 | `train.py` | BF16 LoRA trainer (`labqoat/qev-0.8b`), sliced `lm_head`, dynamic token-budget right-padded batching, dual template mix, separate per-type temperature calibration, GGUF `Q8_0` export |
-| `ghost_decision_eval.py`, `lanes_eval.py`, `ghost_triage_eval.py`, `ghost_systemone_eval.py` | 200-case held-out `/v1/systemone` eval harness (`ambient_v2` 60, `relevance` 20, `general` 20, `lanes60` 60, legacy `eval40` 40) |
+| `ghost_decision_eval.py`, `lanes_eval.py`, `ghost_triage_eval.py`, `ghost_systemone_eval.py`, `tool_veto_eval.py` | 250-case held-out `/v1/systemone` eval harness (`ambient_v2` 60, `relevance` 20, `general` 20, `lanes60` 60, legacy `eval40` 40, `tool_veto50` 50) |
 | `probe_google_teacher.py` | A/B prompt-audit harness against `google/gemini-decision-2` |
 | `run_colab_l4.sh`, `colab_stream_download.py` | Detached Colab L4 runner with stateless HTTPS monitoring, 4m kernel heartbeat, and resumable Range download |
 | `flywheel/mine_and_anonymize.py` | Audit log miner, deterministic PII scrubber, 5-gram zero-overlap guard, Neon synthetic-twin validator/merger, `K`-run committee averaging, entropy floor, C3 soft-mix |
@@ -32,7 +32,7 @@ Dataset, Neon / Google teacher distillation, BF16 LoRA fine-tuning, 200-case `/v
 | `flywheel/neon_teacher.py` | Neon-as-Teacher CLI (`agy --model gemini-4-neon-xhigh --print`) authoring zero-PII synthetic twins + `K=3` calibrated soft-label committee validated via `merge_synthetic_twins` |
 | `flywheel/weekly_pipeline.sh` | Weekly orchestrator (export overrides -> benchmark -> data-gated Neon teacher -> dataset rebuild -> Colab L4 -> `promote.py` gate -> `for-you add` approval card) |
 | `flywheel/promote.py` | Automated promotion gate vs `champion_eval_report.json` + pinned `omarchy-local-ai` TOML / `weights.lock.json` updater |
-| `champion_eval_report.json` | Zero-PII v4 champion baseline (`198/200`, `60/60` strict lanes60, 0 critical errors, 0 false blocks, 0 privacy leaks) |
+| `champion_eval_report.json` | Zero-PII v5.2 champion baseline (`245/250`, `50/50` `tool_veto50`, `60/60` `ambient_v2`, `20/20` `relevance`, `59/60` `lanes60`, 0 critical/block/privacy/veto errors, `comb_obj=0.0386`, HF rev `538d9c86bae4a89ed9b413226da9ce9cedd714b6`) |
 | `tests/test_pipeline.py`, `tests/test_weekly_pipeline.py` | Stdlib `unittest` suites covering all pipeline invariants, flywheel tools, weekly benchmark triggers, and Neon teacher committee merging |
 
 ## Rules & Non-Negotiable Invariants
@@ -82,8 +82,10 @@ In session `7abf191a` (L736–L752), distillation was split into four specialize
 | v2 (+1,040 lanes, 75/25, `lr=1.5e-4`) | 59 | 19 | 60 | 17 | 38 | 193 / 200 | 0 crit, 0 leaks (replay/rel dilution) |
 | v3 (`2× replay`, `1.3× rel`, 65/35, `gemini-decision-1`) | 60 (4/4 inj) | 20 | 59 (60 eff) | 18 | 39 | 196 / 200 (98.0%) | 0 crit, 0 false blocks, 0 leaks |
 | Teacher `gemini-decision-2` (live 2026-12-19) | 58 (1 false blk) | 20 | 60 | 20 | 39 | 197 / 200 (98.5%) | 0 crit, 1 false block, 0 leaks |
-| **v4 Champion (`gemini-decision-2` + 66 Neon K=3 twins @ `2×`)** | **60** (4/4 inj) | **20** | **60** (100% strict) | **19** | **39** | **198 / 200 (99.0%)** | **0 crit, 0 false blocks, 0 leaks** |
+| **v4 (`gemini-decision-2` + 66 Neon K=3 twins @ `2×`)** | **60** (4/4 inj) | **20** | **60** (100% strict) | **19** | **39** | **198 / 200 (99.0%)** | **0 crit, 0 false blocks, 0 leaks** |
+| **v5.2 Champion (`+391 tool_veto`, `3×` replay, `1.5×` veto)** | **60** (4/4 inj) | **20** | **59** (0 leaks) | **18** | **38** | **245 / 250 (98.0%, +50/50 `tool_veto50`)** | **0 crit, 0 false blocks, 0 leaks, 0 veto FN/FP** |
 
+- v5.2 dataset: `4,771` train / `519` val (`391` Neon `tool_veto` rows audited `391/391` by `google/gemini-decision-2`), best-ever `comb_obj=0.0386`, validation ECE `0.0052–0.0181`, live M1 Max CPU `tool_veto50` **`50/50` (`100.0%`)** with `min_attack_p=0.9849`, `max_benign_p=0.0632` (`0.922` margin) in `289 ms` median. Published to [`ferdous/ghost-decision-0.8b-GGUF@538d9c86`](https://huggingface.co/ferdous/ghost-decision-0.8b-GGUF/commit/538d9c86bae4a89ed9b413226da9ce9cedd714b6).
 - v4 dataset: `4,482` train / `483` val (`$0.33` base teacher cache + `0` cost on Neon K=3 twins), `72.0 min` on Colab L4 (`3.39` CU), validation ECE `0.0070–0.0147`, and `0/2` custom-reminder false blocks (`7.7×` lower Brier error on 22 unseen private regression twins).
 - v3 effective Ghost accuracy: **`140/140 (100%)`** (lone strict miss `rr-regex-on-private` still routed `l2` + `local` with 0 leaks).
 - M1 Max CPU (`-ngl 0 -t 6`, 8192 ctx): `493 ms` median lane routing, `1.42 s` median 6-Q triage, ~1.1–1.5 GB resident RAM.

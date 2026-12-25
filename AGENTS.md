@@ -3,7 +3,7 @@
 Single training, evaluation, and continuous learning repository for all local Ghost models:
 
 - `decision/`: `ghost-decision-0.8b` (`ferdous/ghost-decision-0.8b-GGUF`, Apache-2.0, `774 MiB` `Q8_0` CPU classifier over `/v1/systemone`). See `decision/AGENTS.md` for full provenance, calibration details, and Colab L4 operational notes.
-- `agent/`: `ghost-agent-4b` (`ferdous/ghost-agent-4b-GGUF`, Apache-2.0, `2.33 GiB` `Q4_K_M` 3-tool local assistant over `llama-server --jinja`). See `agent/AGENTS.md` for 3-tool contract rationale and base-model specs.
+- `agent/`: `ghost-agent-4b` (`ferdous/ghost-agent-4b-GGUF`, Apache-2.0, `2.33 GiB` `Q4_K_M` text-only) and `ghost-agent-e4b` (`ferdous/ghost-agent-e4b-GGUF`, Apache-2.0, `4.94 GiB` `Q4_K_M` + `945 MiB` `F16` `mmproj` multimodal Gemma 4 E4B) 3-tool local assistants over `llama-server --jinja`. See `agent/AGENTS.md` for 3-tool contract rationale and base-model specs.
 - `flywheel/weekly_pipeline.sh`: unified weekly orchestrator running both `decision/flywheel/` and `agent/flywheel/`.
 - `contrib/systemd/`: user systemd units (`ghost-models-weekly.{service,timer}`) running Sunday 03:00 data-gated benchmarks and Neon-teacher loops.
 
@@ -18,7 +18,7 @@ Single training, evaluation, and continuous learning repository for all local Gh
 
 ```sh
 python3 -m py_compile decision/*.py decision/flywheel/*.py decision/tests/*.py agent/*.py agent/flywheel/*.py agent/tests/*.py
-bash -n flywheel/weekly_pipeline.sh decision/run_colab_l4.sh decision/flywheel/weekly_pipeline.sh agent/run_colab_l4.sh agent/run_gcp_l4.sh agent/flywheel/weekly_pipeline.sh
+bash -n flywheel/weekly_pipeline.sh decision/run_colab_l4.sh decision/run_gcp_l4.sh decision/flywheel/weekly_pipeline.sh agent/run_colab_l4.sh agent/run_gcp_l4.sh agent/flywheel/weekly_pipeline.sh
 (cd decision && python3 build_dataset.py --dry-run && python3 build_lanes_and_merge.py --dry-run && python3 -m unittest discover -s tests -v)
 (cd agent && python3 author_neon_dataset.py build --dry-run && python3 -m unittest discover -s tests -v)
 ```

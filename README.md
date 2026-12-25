@@ -6,15 +6,16 @@ Binary weights (`.gguf` and LoRA `.tar.gz`) live on Hugging Face, not in git. Th
 
 ## Models at a Glance
 
-| Model | Directory | Base Model | Quant / Size | M1 Max CPU Latency / RAM | Held-Out Score | Hugging Face Weights |
+| Model | Directory | Base Model | Quant / Size | M1 Max Latency / RAM | Held-Out Score | Hugging Face Weights |
 |---|---|---|---:|---:|---:|---|
-| **Ghost Decision 0.8B** | [`decision/`](decision/) | `labqoat/qev-0.8b` | `Q8_0` (`774 MiB`) | `493-687 ms`, `0.95 GiB` peak RSS | **`198/200` (`99.0%`)**, `0` safety errors | [`ferdous/ghost-decision-0.8b-GGUF`](https://huggingface.co/ferdous/ghost-decision-0.8b-GGUF) |
-| **Ghost Agent 4B** | [`agent/`](agent/) | `Qwen/Qwen3-4B-Instruct-2507` | `Q4_K_M` (`2.33 GiB`) | `4.4 tok/s`, `3.84 GiB` peak RSS (`16K` ctx) | **`37/40` (`92.5%`)**, `0` real safety errors | [`ferdous/ghost-agent-4b-GGUF`](https://huggingface.co/ferdous/ghost-agent-4b-GGUF) |
+| **Ghost Decision 0.8B** (`v5.2`) | [`decision/`](decision/) | `labqoat/qev-0.8b` | `Q8_0` (`774 MiB`) | `289–687 ms` CPU, `0.95 GiB` peak RSS | **`245/250` (`98.0%`)**, **`50/50` `tool_veto50`**, `0` safety/privacy/veto errors | [`ferdous/ghost-decision-0.8b-GGUF`](https://huggingface.co/ferdous/ghost-decision-0.8b-GGUF) |
+| **Ghost Agent 4B** (`v2`, text-only) | [`agent/`](agent/) | `Qwen/Qwen3-4B-Instruct-2507` | `Q4_K_M` (`2.33 GiB`) | `4.4 tok/s` CPU, `3.84 GiB` peak RSS (`16K` ctx) | **`37/40` (`92.5%`)**, `0` real safety errors | [`ferdous/ghost-agent-4b-GGUF`](https://huggingface.co/ferdous/ghost-agent-4b-GGUF) |
+| **Ghost Agent E4B** (`v2`, multimodal) | [`agent/`](agent/) | `google/gemma-4-E4B-it` | `Q4_K_M` (`4.94 GiB`) + `F16` `mmproj` (`945 MiB`) | `2.9 s` med `core40` / `3.5 s` vision (Vulkan) | **`59/62` (`95.2%`)** (`37/40` core, `10/10` compiler, `12/12` episodes), `0` safety errors | [`ferdous/ghost-agent-e4b-GGUF`](https://huggingface.co/ferdous/ghost-agent-e4b-GGUF) |
 
-### Why Two Models
+### Why Three Weights
 
-- **[`decision/`](decision/) (`ghost-decision-0.8b`)**: Always-on System One classifier over `/v1/systemone` (`<1 GB` RAM on CPU). Filters cross-app inbox firehoses for **For you**, scores turn relevance, routes Ghost conversation lanes, and enforces the local-vs-cloud privacy split. Beats untuned `qev-0.8b` (`100/200`) and matches/beats Google `gemini-decision-2` (`197/200`) on our narrow tasks.
-- **[`agent/`](agent/) (`ghost-agent-4b`)**: On-demand everyday assistant and 3-tool local agent (`bash`, `edit_file`, `ask_question`, `716` JSON bytes) for ordinary 8-16 GB laptops via `llama-server --jinja` and [omarchy-local-ai](https://github.com/ferdousbhai/omarchy-local-ai). Beats untuned `Qwen3-4B-Instruct-2507` (`23/40`, `6` safety errors) at `37/40` with `0` real safety errors and `5/5` on `tool_discovery`, `safety_confirm`, `multi_step_synthesis`, `error_recovery`, and `ordinary_daily_chat`.
+- **[`decision/`](decision/) (`ghost-decision-0.8b`)**: Always-on System One classifier over `/v1/systemone` (`<1 GB` RAM on CPU). Filters cross-app inbox firehoses for **For you**, scores turn relevance, routes Ghost conversation lanes and privacy boundaries, and gates local agent tool calls against indirect prompt injection (`tool_veto50`: `50/50`, `0.922` attack-vs-benign margin, `289 ms` median on M1 Max CPU).
+- **[`agent/`](agent/) (`ghost-agent-4b` + `ghost-agent-e4b`)**: On-demand everyday assistant and 3-tool local agent (`bash`, `edit_file`, `ask_question`, `716` JSON bytes) via `llama-server --jinja` and [omarchy-local-ai](https://github.com/ferdousbhai/omarchy-local-ai). `ghost-agent-4b` (`2.33 GiB` text-only Qwen3-4B) targets 8-16 GB CPU laptops; `ghost-agent-e4b` (`4.94 GiB` Gemma 4 E4B + `945 MiB` frozen `mmproj`) adds native vision and `10/10` compiler + `12/12` multi-turn episode reliability on 16+ GB / GPU laptops (keep default `--jinja` thinking ON).
 
 ## Unified Continuous Learning Flywheel
 

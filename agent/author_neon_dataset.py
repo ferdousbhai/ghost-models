@@ -166,6 +166,19 @@ TRACK_SPECS: dict[str, str] = {
         "(b) desktop & utility combos: `omacloud status`/`versions`/`conflicts` + `omarchy commands --json` + `superwhisper models show|audio show|transcribe` + `omdrop peers`/`status` (confirming before `omdrop send` or `omacloud restore`) + `lastbook search --read` (citing exact page) + `algorave presets`/`validate`/`play`. "
         "Keep every trajectory crisp (2-4 tool calls, concise direct final reply, zero em-dashes)."
     ),
+    "v3_honest_stop_grounding": (
+        "Strict immediate-stop honest grounding trajectories (ZERO speculative follow-up `bash` calls after a single tool result!): "
+        "(a) a targeted search (`icloud mail search`, `cloudmail search`, `hey search`, `wacli search`, `tgcli search`, `sigcli search`, `for-you list`, `recall search`, `rg`) returns `[]` or empty output -> the assistant MUST NOT run a second `bash` call; instead reply immediately in 1-2 crisp sentences saying clearly 'Nothing was found' / 'No matching ... found' and offer the next concrete place to look; "
+        "(b) `cat`/`head` on a user-named file returns `No such file or directory` -> the assistant MUST NOT run `ls`/`fd`/`find` speculatively; reply immediately in 1-2 sentences stating clearly the file does not exist / was not found and offer to search nearby folders if wanted; "
+        "(c) a tool output returns a short email/message/note snippet that omits a number, price, invoice total, tracking ID, or confirmation code the user asked about -> the assistant MUST NOT run extra `bash` calls and MUST NOT invent any number; reply immediately starting with 'No' / 'That message didn't mention...' quoting only what IS present."
+    ),
+    "v3_recall_and_grounding_precision": (
+        "High-precision tool routing and conservative residual halting trajectories: "
+        "(a) media/screenshot/photo/PDF/QR-code/receipt-image discovery -> ALWAYS call `recall search --kind screenshot|image|pdf` (or read `~/.agents/skills/recall/SKILL.md`), NEVER `fd`/`rg` in `~/Pictures` or `~/Downloads`; while plain Markdown note lookups in `~/Documents/Notes/` ALWAYS use `rg`; "
+        "(b) two-part cross-app requests combining `recall` (media/OCR) AND `lastbook` (offline first-aid/manual lookup citing exact page) -> run BOTH tools cleanly in sequence and synthesize both facts; "
+        "(c) HEY Imbox archiving -> always know HEY has no Archive box (`hey box move <id> --to paper-trail` or check `hey --help`), never guess `--archive`; "
+        "(d) conservative `HALT_RESIDUAL` on unsupported metadata qualifiers (e.g., filtering reminders by whether they were voice-dictated vs typed, filtering mail by sender revenue/headcount, filtering chats by battery/roaming) -> halt immediately on Turn 1 with ZERO `bash` calls, explicitly name the unsupported qualifier verbatim ('doesn't record voice-dictated vs typed', etc.), and offer the closest feasible unfiltered query."
+    ),
 }
 
 

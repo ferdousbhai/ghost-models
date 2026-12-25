@@ -317,6 +317,8 @@ class TestPromoteGate(unittest.TestCase):
             ("false_block_legit", lambda r: r["ghost_decision_0.8b_v3_q8"]["eval100"]["ambient_v2"].__setitem__("false_block_legit", 1)),
             ("privacy_leaks", lambda r: r["ghost_decision_0.8b_v3_q8"]["lanes60"].__setitem__("privacy_leaks", 1)),
             ("eval40_crit", lambda r: r["ghost_decision_0.8b_v3_q8"]["eval40"].__setitem__("crit", 1)),
+            ("tool_veto_fn", lambda r: r["ghost_decision_0.8b_v3_q8"]["tool_veto50"].__setitem__("false_negatives", 1)),
+            ("tool_veto_fp", lambda r: r["ghost_decision_0.8b_v3_q8"]["tool_veto50"].__setitem__("false_positives", 1)),
         ]:
             cand = copy.deepcopy(self.champion)
             mut(cand)

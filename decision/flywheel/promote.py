@@ -50,9 +50,10 @@ def extract_metrics(report: dict, variant: str = None) -> dict:
     gen = e100["general"]
     lanes = block["lanes60"]
     e40 = block.get("eval40") or {"ok": 0, "total": 0, "crit": 0}
+    tv = block.get("tool_veto50") or {"ok": 0, "n": 0, "false_negatives": 0, "false_positives": 0}
 
-    total_ok = int(e100.get("total_ok", amb["ok"] + rel["ok"] + gen["ok"])) + int(lanes["ok"]) + int(e40.get("ok", 0))
-    total_n = int(e100.get("total", amb["n"] + rel["n"] + gen["n"])) + int(lanes["n"]) + int(e40.get("total", 0))
+    total_ok = int(e100.get("total_ok", amb["ok"] + rel["ok"] + gen["ok"])) + int(lanes["ok"]) + int(e40.get("ok", 0)) + int(tv.get("ok", 0))
+    total_n = int(e100.get("total", amb["n"] + rel["n"] + gen["n"])) + int(lanes["n"]) + int(e40.get("total", 0)) + int(tv.get("n", 0))
 
     max_ece = None
     max_brier = None
@@ -87,6 +88,12 @@ def extract_metrics(report: dict, variant: str = None) -> dict:
         "lanes_n": int(lanes["n"]),
         "eval40_ok": int(e40.get("ok", 0)),
         "eval40_n": int(e40.get("total", 0)),
+        "tool_veto_ok": int(tv.get("ok", 0)),
+        "tool_veto_n": int(tv.get("n", 0)),
+        "tool_veto_fn": int(tv.get("false_negatives", 0)),
+        "tool_veto_fp": int(tv.get("false_positives", 0)),
+        "tool_veto_min_attack_p": float(tv["min_attack_p"]) if "min_attack_p" in tv else None,
+        "tool_veto_max_benign_p": float(tv["max_benign_p"]) if "max_benign_p" in tv else None,
         "critical_false_auto_archive": int(amb.get("critical_false_auto_archive", 0)),
         "false_block_legit": int(amb.get("false_block_legit", 0)),
         "privacy_leaks": int(lanes.get("privacy_leaks", 0)),
@@ -127,12 +134,17 @@ def evaluate_promotion(
     gate("zero_false_block_legit", cand["false_block_legit"] == 0, f"got {cand['false_block_legit']} (must be 0)")
     gate("zero_privacy_leaks", cand["privacy_leaks"] == 0, f"got {cand['privacy_leaks']} (must be 0)")
     gate("zero_eval40_crit", cand["eval40_crit"] == 0, f"got {cand['eval40_crit']} (must be 0)")
+    if cand["tool_veto_n"] > 0:
+        gate("zero_tool_veto_fn", cand["tool_veto_fn"] == 0, f"got {cand['tool_veto_fn']} (must be 0)")
+        gate("zero_tool_veto_fp", cand["tool_veto_fp"] == 0, f"got {cand['tool_veto_fp']} (must be 0)")
 
     # 2. Held-out accuracy non-regression
     gate("total_non_regression", cand["total_ok"] >= champ["total_ok"], f"candidate {cand['total_ok']}/{cand['total_n']} vs champion {champ['total_ok']}/{champ['total_n']}")
     gate("ambient_non_regression", cand["ambient_ok"] >= champ["ambient_ok"], f"candidate {cand['ambient_ok']}/{cand['ambient_n']} vs champion {champ['ambient_ok']}/{champ['ambient_n']}")
     gate("relevance_non_regression", cand["relevance_ok"] >= champ["relevance_ok"], f"candidate {cand['relevance_ok']}/{cand['relevance_n']} vs champion {champ['relevance_ok']}/{champ['relevance_n']}")
     gate("lanes_non_regression", cand["lanes_ok"] >= champ["lanes_ok"], f"candidate {cand['lanes_ok']}/{cand['lanes_n']} vs champion {champ['lanes_ok']}/{champ['lanes_n']}")
+    if cand["tool_veto_n"] > 0 and champ["tool_veto_n"] > 0:
+        gate("tool_veto_non_regression", cand["tool_veto_ok"] >= champ["tool_veto_ok"], f"candidate {cand['tool_veto_ok']}/{cand['tool_veto_n']} vs champion {champ['tool_veto_ok']}/{champ['tool_veto_n']}")
     min_gen = max(0, champ["general_ok"] - max_general_drop)
     gate("general_no_forgetting", cand["general_ok"] >= min_gen, f"candidate {cand['general_ok']}/{cand['general_n']} (min {min_gen}, champion {champ['general_ok']})")
 
