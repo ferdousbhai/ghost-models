@@ -13,9 +13,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-BASE_MODEL="${1:-google/gemma-4-E4B-it}"
-SLUG="${2:-ghost-agent-e4b}"
-QUANTS="${3:-Q4_K_M,Q4_0}"
+BASE_MODEL="${1:-google/gemma-4-E2B-it}"
+SLUG="${2:-ghost-agent-e2b}"
+QUANTS="${3:-Q4_K_M}"
 DATA_DIR="${DATA_DIR:-$SCRIPT_DIR/data}"
 OUT="${OUT_DIR:-$SCRIPT_DIR/out/gcp}"
 EPOCHS="${EPOCHS:-2}"

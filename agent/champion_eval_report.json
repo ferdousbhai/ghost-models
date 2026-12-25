@@ -1,4 +1,6 @@
 {
+  "status": "retired",
+  "superseded_by": "ghost-agent-e2b",
   "version": "v2",
   "base_model": "Qwen/Qwen3-4B-Instruct-2507",
   "slug": "ghost-agent-4b",

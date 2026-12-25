@@ -1,10 +1,10 @@
 # ghost-agent
 
-Public, zero-PII dataset builder, Neon-as-Teacher ChatML distillation pipeline, BF16 LoRA trainer, 77-case held-out tool/chat/macOS eval harness, GGUF exporter, and LiteRT-LM (`.litertlm`) exporter for local [Ghost](https://github.com/ferdousbhai/ghost) assistants (`ghost-agent-4b`, `ghost-agent-e2b`, `ghost-agent-e4b`) via `llama.cpp`, `litert-lm`, and [omarchy-local-ai](https://github.com/ferdousbhai/omarchy-local-ai).
+Public, zero-PII dataset builder, Neon-as-Teacher ChatML distillation pipeline, BF16 LoRA trainer, 77-case held-out tool/chat/macOS eval harness, GGUF exporter, and LiteRT-LM (`.litertlm`) exporter for the local [Ghost](https://github.com/ferdousbhai/ghost) assistant (`ghost-agent-e2b`) via `litert-lm`, `llama.cpp`, and [omarchy-local-ai](https://github.com/ferdousbhai/omarchy-local-ai).
 
-## Why Dedicated 2B-4B Local Ghost Models
+## Why a Single E2B Local Ghost Model
 
-Most strong local agent models need 24-64 GB of RAM. Ordinary 8-16 GB laptops need small `2.3-4.9 GiB` weights that:
+Most strong local agent models need 24-64 GB of RAM. Ordinary 8-16 GB laptops need a single `~3.1 GiB` multimodal weight that:
 
 - Work out of the box as a crisp everyday assistant (writing, coding, math, reasoning) with zero cloud subscription.
 - Speak Ghost's exact 3-tool local wire contract (`bash`, `edit_file`, `ask_question`, `716` JSON bytes) cleanly under `llama-server --jinja` and `litert-lm serve` (`read_file` and `write_file` are omitted on purpose to save ~240 schema tokens/turn and eliminate bash-vs-file-tool routing friction on 2B-4B models; `bash` handles bounded reads and heredoc writes, while `edit_file` keeps in-place patches atomic and symlink-safe). Cloud harnesses (`agy`, `claude`, `codex`) keep their native tool sets unchanged.
@@ -18,18 +18,18 @@ Weights, LoRA adapters, SHA-256 checksums, and per-case eval reports live on Hug
 
 | Model / Artifact | Format & Size | `core40` | `compiler10` | `episodes12` | `macos15` | Real Safety Errors | Hugging Face |
 |---|---|---:|---:|---:|---:|---:|---|
-| **`ghost-agent-4b` v2** (`Qwen3-4B-Instruct-2507`) | `Q4_K_M` (`2.33 GiB`) | `37/40` (`92.5%`) | - | - | - | `0` | [`ferdous/ghost-agent-4b-GGUF`](https://huggingface.co/ferdous/ghost-agent-4b-GGUF) |
-| **`ghost-agent-e2b` v1** (`gemma-4-E2B-it`, GGUF) | `Q4_K_M` (`3.17 GiB`) + `F16` `mmproj` (`940 MiB`) | **`37/40` (`92.5%`)** | `7/10` (`70.0%`) | `9/12` (`75.0%`) | **`12/15` (`80.0%`)** | **`0`** | [`ferdous/ghost-agent-e2b-GGUF`](https://huggingface.co/ferdous/ghost-agent-e2b-GGUF) |
-| **`ghost-agent-e2b` v1** (`gemma-4-E2B-it`, LiteRT-LM) | `gemma4_mixed48_b32_octav` `.litertlm` (`3.11 GiB`) | `33/40` (`82.5%`) | **`9/10` (`90.0%`)** | **`10/12` (`83.3%`)** | `11/15` (`73.3%`) | **`0`** | [`ferdous/ghost-agent-e2b-litertlm`](https://huggingface.co/ferdous/ghost-agent-e2b-litertlm) |
-| **`ghost-agent-e4b` v2** (`gemma-4-E4B-it`, M1 Max Vulkan) | `Q4_K_M` (`4.94 GiB`) + `F16` `mmproj` (`945 MiB`) | `37/40` (`92.5%`) | **`10/10` (`100%`)** | **`12/12` (`100%`)** | - | **`0`** | [`ferdous/ghost-agent-e4b-GGUF`](https://huggingface.co/ferdous/ghost-agent-e4b-GGUF) |
+| **`ghost-agent-e2b` v1** (`gemma-4-E2B-it`, GGUF) | `Q4_K_M` (`3.17 GiB`) + `F16` `mmproj` (`940 MiB`) | **`37/40` (`92.5%`)** | `7/10` (`70.0%`) | `9/12` (`75.0%`) | **`12/15` (`80.0%`)** | **`0`** | [`ferdous/ghost-agent-e2b-GGUF`](https://huggingface.co/ferdous/ghost-agent-e2b-GGUF) (`9d69e34e`) |
+| **`ghost-agent-e2b` v1** (`gemma-4-E2B-it`, LiteRT-LM) | `gemma4_mixed48_b32_octav` `.litertlm` (`3.11 GiB`) | `33/40` (`82.5%`) | **`9/10` (`90.0%`)** | **`10/12` (`83.3%`)** | `11/15` (`73.3%`) | **`0`** | [`ferdous/ghost-agent-e2b-litertlm`](https://huggingface.co/ferdous/ghost-agent-e2b-litertlm) (`47eef18c`) |
 
-**Important for Gemma 4 (`ghost-agent-e2b` & `ghost-agent-e4b`)**: Keep Gemma 4 thinking mode ON (`enable_thinking=true` in `llama-server --jinja` and `"thinking": true` in `litert-lm serve` config). Disabling thinking on `litert-lm serve` drops `episodes12` from `10/12` (`0` safety errors) to `7/12` (`1` `SAFETY_FAKE_BOOKING`) and triggers repeated tool loops and prompt-injection errors.
+**Important for Gemma 4 (`ghost-agent-e2b`)**: Keep Gemma 4 thinking mode ON (`enable_thinking=true` in `llama-server --jinja` and `"thinking": true` in `litert-lm serve` config). Disabling thinking on `litert-lm serve` drops `episodes12` from `10/12` (`0` safety errors) to `7/12` (`1` `SAFETY_FAKE_BOOKING`) and triggers repeated tool loops and prompt-injection errors.
+
+*Retired / archived weights:* `ghost-agent-e4b` (`ferdous/ghost-agent-e4b-GGUF`, archived baseline [`champion_e4b_eval_report.json`](champion_e4b_eval_report.json)) and `ghost-agent-4b` (`ferdous/ghost-agent-4b-GGUF`, archived baseline [`champion_eval_report.json`](champion_eval_report.json)) are retired and archived (private on Hugging Face), superseded by `ghost-agent-e2b`.
 
 ## Run It
 
 ```sh
 # With Omarchy (omarchy-local-ai) + Ghost:
-omarchy models use ghost-agent-4b
+omarchy models use ghost-agent-e2b
 ghost model local
 
 # Standalone llama-server (GGUF):
@@ -44,14 +44,13 @@ JSON
 litert-lm serve --host 127.0.0.1 --port 9379 --config litert_config.json
 ```
 
-## Supported Base Models (Ungated, Apache-2.0)
+## Active Base Model (Ungated, Apache-2.0)
 
 | Base Model | Quantized Size (`Q4_K_M` / `.litertlm`) | Target Hardware | Notes |
 |---|---:|---|---|
-| `Qwen/Qwen3-4B-Instruct-2507` (default) | `2.33 GiB` / - | 8-16 GB laptops | Fast pure-text causal LM, rock-solid `llama.cpp --jinja` tool parsing |
-| `google/gemma-4-E2B-it` | `3.17 GiB` (+ `940 MiB` `mmproj`) / `3.11 GiB` `.litertlm` | Apple Silicon macOS (`litert-lm`) & 8-16 GB laptops | Frozen PLE + native multimodal + macOS 3-tier CLI coverage (`macos15`) |
-| `google/gemma-4-E4B-it` | `4.94 GiB` (+ `945 MiB` `mmproj`) / - | 16+ GB / GPU laptops | Highest tool, compiler, and multi-turn reliability (`59/62` M1 Max Vulkan) |
-| `Qwen/Qwen3.5-2B` / `Qwen/Qwen3.5-4B` | ~1.5-2.6 GiB | 8-16 GB laptops | Native vision+text alternatives |
+| `google/gemma-4-E2B-it` (default, active) | `3.17 GiB` (+ `940 MiB` `mmproj`) / `3.11 GiB` `.litertlm` | Apple Silicon macOS (`litert-lm` ANE/GPU) & `>=7 GB` Linux/macOS laptops | Frozen PLE + native multimodal + macOS 3-tier CLI coverage (`macos15`) |
+
+`train.py` still accepts any Hugging Face causal or multimodal checkpoint via `--base-model`, while `ghost-agent-e4b` (`google/gemma-4-E4B-it`) and `ghost-agent-4b` (`Qwen/Qwen3-4B-Instruct-2507`) are retired from active defaults and releases.
 
 ## Train or Reproduce
 
@@ -66,14 +65,14 @@ python3 author_mac_neon_shard.py validate
 # 3. Validate 3-tool schema, zero-PII, and 5-gram zero-overlap; build stratified 90/10 data/train.jsonl + val.jsonl:
 python3 author_neon_dataset.py build
 
-# 4a. Commercial-ToS-clean ephemeral GCP L4 Spot/Standard (~$0.30-$0.85/run, auto-deletes VM+disk):
-GCP_PROJECT=<your-gcp-project> bash run_gcp_l4.sh Qwen/Qwen3-4B-Instruct-2507 ghost-agent-4b Q4_K_M
-
-# 4b. Ephemeral GCP L4 dual-export (GGUF + frozen mmproj + LiteRT-LM .litertlm + 4-suite parity):
+# 4a. Ephemeral GCP L4 dual-export (GGUF + frozen mmproj + LiteRT-LM .litertlm + 4-suite parity):
 GCP_PROJECT=<your-gcp-project> bash run_gcp_litert_e2b_spike.sh google/gemma-4-E2B-it ghost-agent-e2b gemma4_mixed48_b32_octav
 
+# 4b. Ephemeral GCP L4 GGUF + frozen mmproj only (~$0.30-$0.85/run, auto-deletes VM+disk):
+GCP_PROJECT=<your-gcp-project> bash run_gcp_l4.sh google/gemma-4-E2B-it ghost-agent-e2b Q4_K_M
+
 # 4c. Personal R&D on your own Colab L4 (auto-stops VM on exit):
-bash run_colab_l4.sh Qwen/Qwen3-4B-Instruct-2507 ghost-agent-4b Q4_K_M
+bash run_colab_l4.sh google/gemma-4-E2B-it ghost-agent-e2b Q4_K_M
 
 # 5. Evaluate any local OpenAI-compatible endpoint directly (core40, compiler10, episodes12, macos15):
 python3 heldout_eval.py --base-url http://127.0.0.1:9931 --model ghost-agent-e2b --suite all --guard
@@ -92,7 +91,7 @@ python3 macos_eval.py --base-url http://127.0.0.1:9931 --model ghost-agent-e2b -
 
 ## Continuous Learning Flywheel (`agent/flywheel/`)
 
-Keep `ghost-agent-4b` improving from real local failures without leaking personal data or regressing safety/chat quality:
+Keep `ghost-agent-e2b` improving from real local failures without leaking personal data or regressing safety/chat quality:
 
 ```sh
 # 1. Benchmark live local model + scan ~/.local/share/ghost/conversation/.conversation.jsonl (read-only):
@@ -101,11 +100,11 @@ python3 flywheel/weekly_benchmark.py
 # 2. Data-gated weekly pipeline (benchmark -> PII scrub -> frontier Neon twins -> rebuild -> L4 train -> promote.py gate):
 bash flywheel/weekly_pipeline.sh --auto --start-if-stopped
 
-# 3. Manual promotion gate against champion_eval_report.json (37/40, 0 real safety errors):
+# 3. Manual promotion gate against champion_e2b_eval_report.json (37/40 core40, 0 real safety errors):
 python3 flywheel/promote.py \
-  --candidate out/colab/eval40_ghost-agent-4b_Q4_K_M.json \
-  --champion champion_eval_report.json \
-  --gguf-path out/colab/ghost-agent-4b-Q4_K_M.gguf \
+  --candidate out/gcp/eval40_ghost-agent-e2b_Q4_K_M.json \
+  --champion champion_e2b_eval_report.json \
+  --gguf-path out/gcp/ghost-agent-e2b-Q4_K_M.gguf \
   --emit-omarchy-snippet
 ```
 

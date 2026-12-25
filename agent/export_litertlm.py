@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export fine-tuned Gemma 4 (E2B/E4B) checkpoints to `.litertlm` and run GGUF vs LiteRT-LM parity evals.
+"""Export fine-tuned Gemma 4 E2B (`ghost-agent-e2b`) checkpoints to `.litertlm` and run GGUF vs LiteRT-LM parity evals.
 
 Designed for Ghost for macOS (LiteRT 2.5+ / LiteRT-LM + Apple Core AI Neural Engine):
 - Merges optional PEFT LoRA weights onto the HF base while verifying Per-Layer Embeddings (PLE)
@@ -142,7 +142,7 @@ def merge_lora_to_hf(base_model: str, lora_dir: Path, merged_dir: Path) -> None:
 
 
 def patch_gemma4_metadata_pbtext(pbtext: str, *, max_num_patches: int = DEFAULT_GEMMA4_MAX_PATCHES) -> str:
-    """Ensure canonical Gemma 4 LlmMetadata has function calling enabled and matches E2B/E4B's vision budget."""
+    """Ensure canonical Gemma 4 LlmMetadata has function calling enabled and matches E2B's vision budget."""
     out = re.sub(r"max_num_patches:\s*\d+", f"max_num_patches: {max_num_patches}", pbtext)
     if "supports_function_calling:" not in out:
         out = out.rstrip() + "\nsupports_function_calling: true\n"
@@ -212,7 +212,7 @@ def build_litert_serve_config(
     """Build a `litert-lm` 0.21+ `config.json` dict (backend is set in config, not as a CLI flag).
 
     Defaults `thinking=True` to match Gemma 4's `llama-server --jinja` default; disabling thinking
-    causes multi-turn tool loops and prompt-injection/safety regressions on Gemma 4 E2B/E4B.
+    causes multi-turn tool loops and prompt-injection/safety regressions on Gemma 4 E2B.
     """
     if backend not in {"npu", "gpu", "cpu"}:
         raise ValueError(f"Unsupported LiteRT-LM backend {backend!r} (expected npu, gpu, or cpu)")

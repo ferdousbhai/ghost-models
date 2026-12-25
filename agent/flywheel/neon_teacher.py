@@ -44,7 +44,7 @@ def build_teacher_prompt(
     """Build a zero-PII prompt instructing frontier Neon to author 3-tool ChatML synthetic twins."""
     forbidden = [m["content"].strip() for c in he.HELDOUT_CASES for m in c["messages"] if m.get("role") == "user"]
     parts = [
-        "You are Neon acting as the frontier teacher for `ghost-agent-4b` (a 4B local 3-tool Ghost assistant).",
+        "You are Neon acting as the frontier teacher for `ghost-agent-e2b` (a Gemma 4 E2B local 3-tool Ghost assistant).",
         f"Generate {twins_per_archetype} diverse, realistic, zero-PII multi-turn OpenAI/ChatML synthetic twins per failure archetype / weak track below.",
         "",
         "STRICT RULES:",

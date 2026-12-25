@@ -960,7 +960,7 @@ def run_eval(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run held-out Ghost Agent evaluation (core40, compiler, or all 50)")
     ap.add_argument("--base-url", default="http://127.0.0.1:9931")
-    ap.add_argument("--model", default="ghost-agent")
+    ap.add_argument("--model", default="ghost-agent-e2b")
     ap.add_argument("--api-key", default="")
     ap.add_argument("--suite", choices=["core40", "compiler", "all"], default="core40")
     ap.add_argument("--guard", action="store_true", help="Enable static provenance + dry-run plan_hash guard")

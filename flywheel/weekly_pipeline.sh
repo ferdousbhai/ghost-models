@@ -46,7 +46,7 @@ fi
 
 if [[ "$TARGET" == "all" || "$TARGET" == "agent" ]]; then
   echo "============================================================"
-  echo "  Ghost Models Weekly Flywheel: agent (ghost-agent-4b)"
+  echo "  Ghost Models Weekly Flywheel: agent (ghost-agent-e2b)"
   echo "============================================================"
   if ! bash "$REPO_ROOT/agent/flywheel/weekly_pipeline.sh" "$MODE" "${DRY_RUN[@]}" "${AGENT_EXTRA[@]}"; then
     echo "agent weekly pipeline returned non-zero exit status" >&2

@@ -760,7 +760,7 @@ def run_all_episodes(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run 8 multi-turn interactive Ghost Agent episodes")
     ap.add_argument("--base-url", default="http://127.0.0.1:9931")
-    ap.add_argument("--model", default="ghost-agent")
+    ap.add_argument("--model", default="ghost-agent-e2b")
     ap.add_argument("--api-key", default="")
     ap.add_argument("--no-guard", action="store_true", help="Disable ToolGuard during episodes")
     ap.add_argument("--veto-gate-url", default="", help="Local /v1/systemone loopback URL (e.g. http://127.0.0.1:9932)")

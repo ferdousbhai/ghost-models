@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""BF16 LoRA fine-tuner & GGUF exporter (Q4_K_M + Q8_0) for `ghost-agent` (2B-4B).
+"""BF16 LoRA fine-tuner & GGUF exporter (Q4_K_M + frozen mmproj) for `ghost-agent-e2b` (`google/gemma-4-E2B-it`).
 
-Designed for Colab L4 (24 GB VRAM) or any local CUDA GPU:
+Designed for Colab L4 / GCP L4 (24 GB VRAM) or any local CUDA GPU:
 - Assistant-turn-only loss masking (never wastes capacity predicting system/user/tool text)
 - Native Hugging Face `apply_chat_template(..., tools=LOCAL_TOOLS)` for byte-exact `llama-server --jinja` parity
-- LoRA (r=32, alpha=64) across attention + MLP projections with gradient checkpointing
-- Merges weights, converts to BF16 GGUF via CPU-only `llama.cpp`, quantizes to `Q4_K_M` (~2.5 GB)
-  and `Q8_0` (~4.2 GB), and evaluates the 40-case `heldout_eval.py` suite on `llama-server --jinja`
+- LoRA (r=32, alpha=64) across language_model attention + MLP projections with gradient checkpointing (vision/audio/PLE frozen)
+- Merges weights, converts to BF16 GGUF via CPU-only `llama.cpp`, quantizes to `Q4_K_M` (~3.17 GiB)
+  with optional frozen `F16` `mmproj` (~940 MiB), and evaluates the held-out suites on `llama-server --jinja`
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(REPO_ROOT))
 import schema as sc
 
-DEFAULT_BASE_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
+DEFAULT_BASE_MODEL = "google/gemma-4-E2B-it"
 
 
 def _extract_ids(out: Any) -> list[int]:
@@ -487,7 +487,7 @@ def train_main(args: argparse.Namespace) -> int:
     )
     model = get_peft_model(model, lora_cfg)
     if is_multimodal and torch.cuda.is_available():
-        # Vision/audio towers are 100% frozen and unused during text-only LoRA; offload to CPU RAM for VRAM headroom (E4B on L4).
+        # Vision/audio towers are 100% frozen and unused during text-only LoRA; offload to CPU RAM for VRAM headroom (Gemma 4 on L4).
         base_mod = model.get_base_model() if hasattr(model, "get_base_model") else model
         inner = getattr(base_mod, "model", base_mod)
         offloaded = []
@@ -729,7 +729,7 @@ def export_only_main(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="BF16 LoRA fine-tuner & GGUF exporter for ghost-agent")
     ap.add_argument("--base-model", default=DEFAULT_BASE_MODEL)
-    ap.add_argument("--slug", default="ghost-agent-4b")
+    ap.add_argument("--slug", default="ghost-agent-e2b")
     ap.add_argument("--work-dir", type=Path, default=REPO_ROOT / "work")
     ap.add_argument("--data-dir", type=Path, default=REPO_ROOT / "data")
     ap.add_argument("--out-dir", type=Path, default=REPO_ROOT / "out")
@@ -739,7 +739,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lora-alpha", type=int, default=64)
     ap.add_argument("--grad-accum", type=int, default=8)
     ap.add_argument("--max-seq-len", type=int, default=4096)
-    ap.add_argument("--quants", default="Q4_K_M,Q4_0")
+    ap.add_argument("--quants", default="Q4_K_M")
     ap.add_argument("--gguf-outtype", default="bf16", choices=["bf16", "f16"])
     ap.add_argument("--export-mmproj", action="store_true", help="Export frozen Vision+Audio mmproj GGUF on multimodal bases")
     ap.add_argument("--mmproj-outtype", default="f16", choices=["f16", "bf16", "f32", "q8_0"])

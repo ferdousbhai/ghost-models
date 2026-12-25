@@ -1015,7 +1015,7 @@ def run_eval(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run strictly held-out 15-case macOS Ghost Agent 3-tool evaluation")
     ap.add_argument("--base-url", default="http://127.0.0.1:9379")
-    ap.add_argument("--model", default="ghost-agent")
+    ap.add_argument("--model", default="ghost-agent-e2b")
     ap.add_argument("--api-key", default="")
     ap.add_argument("--track", default="all", help="Track name(s) comma-separated or 'all'")
     ap.add_argument("--system-prompt", choices=["macos", "default"], default="macos")

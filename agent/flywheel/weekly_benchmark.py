@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Weekly benchmark & local failure telemetry for `ghost-agent-4b`.
+"""Weekly benchmark & local failure telemetry for `ghost-agent-e2b`.
 
-Evaluates the live local `ghost-agent-4b` server across all 40 held-out 3-tool cases
+Evaluates the live local `ghost-agent-e2b` server across all 40 held-out 3-tool cases
 (and optional growing regression suite), scans `~/.local/share/ghost/conversation/.conversation.jsonl`
 read-only for real local agent failure/correction counts, compares against
-`champion_eval_report.json`, writes mode-0600 reports under
+`champion_e2b_eval_report.json`, writes mode-0600 reports under
 `$XDG_STATE_HOME/ghost-models/agent/`, and computes whether weekly Neon-as-Teacher
 retraining should trigger.
 
 Safety:
-- Never mutates running services by default. If `ghost-agent-4b` is stopped (0 idle RAM),
+- Never mutates running services by default. If `ghost-agent-e2b` is stopped (0 idle RAM),
   pass `--start-if-stopped` (used by the Sunday weekly timer) to start it via
   `omarchy-local-ai`, run the 40-case eval, and stop it cleanly in a `finally` block.
 - Never writes raw personal conversation snippets into reports or git.
@@ -39,7 +39,7 @@ import mine_and_anonymize as ma
 import promote as pr
 
 DEFAULT_BASE_URL = os.environ.get("GHOST_AGENT_BASE_URL", "")
-DEFAULT_MODEL = os.environ.get("GHOST_AGENT_MODEL", "ghost-agent-4b")
+DEFAULT_MODEL = os.environ.get("GHOST_AGENT_MODEL", "ghost-agent-e2b")
 DEFAULT_FAILURE_THRESHOLD = 15
 DEFAULT_GAP_FAILURE_THRESHOLD = 8
 DEFAULT_LOOKBACK_DAYS = 7
@@ -100,8 +100,8 @@ def check_health(base_url: str) -> bool:
         return False
 
 
-def resolve_omarchy_agent_endpoint() -> tuple[str | None, bool]:
-    """Read omarchy-local-ai status.json (read-only) to find ghost-agent-4b URL and running state."""
+def resolve_omarchy_agent_endpoint(model: str = DEFAULT_MODEL) -> tuple[str | None, bool]:
+    """Read omarchy-local-ai status.json (read-only) to find the active agent URL and running state."""
     candidates = [
         Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "omarchy-local-ai" / "status.json",
         Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state")) / "omarchy-local-ai" / "status.json",
@@ -114,8 +114,8 @@ def resolve_omarchy_agent_endpoint() -> tuple[str | None, bool]:
         except (OSError, json.JSONDecodeError):
             continue
         models = data.get("models") if isinstance(data, dict) else None
-        if isinstance(models, dict) and isinstance(models.get("ghost-agent-4b"), dict):
-            entry = models["ghost-agent-4b"]
+        if isinstance(models, dict) and isinstance(models.get(model), dict):
+            entry = models[model]
             port = entry.get("port")
             running = bool(entry.get("running") or entry.get("state") == "running")
             url = entry.get("url") or (f"http://127.0.0.1:{port}" if port else None)
@@ -178,10 +178,11 @@ def render_markdown(report: dict[str, Any]) -> str:
     aud = report.get("live_audit") or {}
     trig = report.get("trigger") or {}
 
+    model_label = report.get("model") or DEFAULT_MODEL
     lines = [
         f"# Ghost Agent Weekly Benchmark ({ts})",
         "",
-        "| Track | Local `ghost-agent-4b` | Champion Baseline | Delta |",
+        f"| Track | Local `{model_label}` | Champion Baseline | Delta |",
         "|---|---:|---:|---:|",
     ]
     champ_tracks = champ.get("by_track") or {}
@@ -241,13 +242,13 @@ def run_benchmark(
         by_kind[k] = by_kind.get(k, 0) + 1
     live_audit = {"since_iso": effective_since, "mined_failures": len(events), "by_kind": by_kind}
 
-    # 2. Evaluate live local ghost-agent-4b (optionally starting/stopping omarchy-local-ai cleanly)
+    # 2. Evaluate live local ghost-agent-e2b (optionally starting/stopping omarchy-local-ai cleanly)
     local_eval: dict[str, Any] | None = None
     local_status = "skipped"
     started_by_us = False
     endpoint = base_url
     if not endpoint:
-        om_url, om_running = resolve_omarchy_agent_endpoint()
+        om_url, om_running = resolve_omarchy_agent_endpoint(model)
         if om_url and om_running:
             endpoint = om_url
         elif om_url and start_if_stopped:
@@ -257,11 +258,11 @@ def run_benchmark(
         if endpoint and check_health(endpoint):
             local_status = "ok"
         elif start_if_stopped:
-            res = subprocess.run(["omarchy-local-ai", "start", "ghost-agent-4b"], capture_output=True, text=True)
+            res = subprocess.run(["omarchy-local-ai", "start", model], capture_output=True, text=True)
             if res.returncode == 0:
                 started_by_us = True
                 if not endpoint:
-                    endpoint, _ = resolve_omarchy_agent_endpoint()
+                    endpoint, _ = resolve_omarchy_agent_endpoint(model)
                 if endpoint and _wait_health(endpoint, timeout_s=90):
                     local_status = "ok"
                 else:
@@ -276,7 +277,7 @@ def run_benchmark(
                 local_eval = he.run_eval(endpoint, model, out_path=out_dir / "eval40_local.json")
         finally:
             if started_by_us:
-                subprocess.run(["omarchy-local-ai", "stop", "ghost-agent-4b"], capture_output=True, text=True)
+                subprocess.run(["omarchy-local-ai", "stop", model], capture_output=True, text=True)
 
     trigger = compute_trigger(local_eval, champ, live_audit)
     report: dict[str, Any] = {
@@ -309,13 +310,13 @@ def run_benchmark(
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Weekly benchmark & local failure check for ghost-agent-4b")
+    ap = argparse.ArgumentParser(description="Weekly benchmark & local failure check for ghost-agent-e2b")
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL)
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--champion", type=Path, default=pr.DEFAULT_CHAMPION)
     ap.add_argument("--out-dir", type=Path, default=None)
     ap.add_argument("--since", default="")
-    ap.add_argument("--start-if-stopped", action="store_true", help="Temporarily start ghost-agent-4b via omarchy-local-ai and stop it after eval")
+    ap.add_argument("--start-if-stopped", action="store_true", help="Temporarily start ghost-agent-e2b via omarchy-local-ai and stop it after eval")
     ap.add_argument("--skip-eval", action="store_true", help="Scan live failures and champion baseline without running 40-case inference")
     ap.add_argument("--advance-cursor", action="store_true", help="Advance ~/.local/state/ghost-models/agent/cursor.json to now and exit")
     args = ap.parse_args(argv)

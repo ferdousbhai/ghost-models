@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Weekly benchmark & data-gated Neon-as-Teacher continuous training pipeline for `ghost-agent-4b`.
+# Weekly benchmark & data-gated Neon-as-Teacher continuous training pipeline for `ghost-agent-e2b`.
 #
 # Usage:
 #   agent/flywheel/weekly_pipeline.sh [--auto | --benchmark-only | --force-train] [--dry-run] [--start-if-stopped] [--backend colab|gcp]
@@ -146,20 +146,20 @@ python3 author_neon_dataset.py build --extra-shard "$TWINS_SHARD" --override-wei
 
 echo "=== 5. Running detached L4 BF16 LoRA training & 40-case Q4_K_M eval ($BACKEND) ==="
 if [[ "$BACKEND" == "gcp" ]]; then
-  bash run_gcp_l4.sh Qwen/Qwen3-4B-Instruct-2507 ghost-agent-4b Q4_K_M
-  CAND_REPORT="out/gcp/eval40_ghost-agent-4b_Q4_K_M.json"
-  CAND_GGUF="out/gcp/ghost-agent-4b-Q4_K_M.gguf"
+  bash run_gcp_l4.sh google/gemma-4-E2B-it ghost-agent-e2b Q4_K_M
+  CAND_REPORT="out/gcp/eval40_ghost-agent-e2b_Q4_K_M.json"
+  CAND_GGUF="out/gcp/ghost-agent-e2b-Q4_K_M.gguf"
 else
-  bash run_colab_l4.sh Qwen/Qwen3-4B-Instruct-2507 ghost-agent-4b Q4_K_M
-  CAND_REPORT="out/colab/eval40_ghost-agent-4b_Q4_K_M.json"
-  CAND_GGUF="out/colab/ghost-agent-4b-Q4_K_M.gguf"
+  bash run_colab_l4.sh google/gemma-4-E2B-it ghost-agent-e2b Q4_K_M
+  CAND_REPORT="out/colab/eval40_ghost-agent-e2b_Q4_K_M.json"
+  CAND_GGUF="out/colab/ghost-agent-e2b-Q4_K_M.gguf"
 fi
 
 echo "=== 6. Promotion gate (flywheel/promote.py) ==="
 PROMOTE_OUT="$RUN_DIR/promote_decision.json"
 if python3 flywheel/promote.py \
   --candidate "$CAND_REPORT" \
-  --champion champion_eval_report.json \
+  --champion champion_e2b_eval_report.json \
   --gguf-path "$CAND_GGUF" > "$PROMOTE_OUT"; then
   chmod 600 "$PROMOTE_OUT"
   python3 flywheel/weekly_benchmark.py --advance-cursor >/dev/null

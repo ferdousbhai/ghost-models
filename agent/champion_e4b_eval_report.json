@@ -1,4 +1,6 @@
 {
+  "status": "retired",
+  "superseded_by": "ghost-agent-e2b",
   "version": "v2",
   "base_model": "google/gemma-4-E4B-it",
   "slug": "ghost-agent-e4b",

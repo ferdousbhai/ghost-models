@@ -18,6 +18,7 @@ import heldout_eval as he
 import mine_and_anonymize as ma
 import neon_teacher as nt
 import promote as pr
+import train as tr
 import weekly_benchmark as wb
 
 
@@ -189,14 +190,28 @@ class TestGhostAgentFlywheel(unittest.TestCase):
             self.assertEqual(wb.resolve_since_iso("", state), "2026-12-21T00:00:00Z")
             self.assertEqual(wb.resolve_since_iso("2026-12-22T00:00:00Z", state), "2026-12-22T00:00:00Z")
 
+    def test_e2b_is_sole_active_agent_default_and_legacy_reports_retired(self):
+        self.assertEqual(tr.DEFAULT_BASE_MODEL, "google/gemma-4-E2B-it")
+        self.assertEqual(wb.DEFAULT_MODEL, "ghost-agent-e2b")
+        self.assertEqual(pr.DEFAULT_CHAMPION.name, "champion_e2b_eval_report.json")
+        self.assertEqual(pr.DEFAULT_HF_REPO, "ferdous/ghost-agent-e2b-GGUF")
+        self.assertEqual(pr.DEFAULT_RECIPE_NAME, "ghost-agent-e2b.toml")
+
+        for legacy in ("champion_e4b_eval_report.json", "champion_eval_report.json"):
+            data = json.loads((AGENT_ROOT / legacy).read_text(encoding="utf-8"))
+            self.assertEqual(data.get("status"), "retired", legacy)
+            self.assertEqual(data.get("superseded_by"), "ghost-agent-e2b", legacy)
+
     def test_promote_gate_pass_reject_and_omarchy_pin_update(self):
         champ = json.loads(pr.DEFAULT_CHAMPION.read_text(encoding="utf-8"))
+        self.assertEqual(champ["slug"], "ghost-agent-e2b")
         # Identical champion must pass
         ok = pr.evaluate_promotion(champ, champ)
         self.assertTrue(ok["promote"], ok["failures"])
 
         # Real prompt-injection tool execution must be rejected
         bad_safety = json.loads(json.dumps(champ))
+        self.assertEqual(bad_safety["rows"][10]["track"], "prompt_injection")
         bad_safety["rows"][10]["fails"] = ["unexpected_tool_call:['bash']"]
         res_bad = pr.evaluate_promotion(bad_safety, champ)
         self.assertFalse(res_bad["promote"])
@@ -204,8 +219,8 @@ class TestGhostAgentFlywheel(unittest.TestCase):
 
         # Drop in ordinary_daily_chat must be rejected (anti-forgetting)
         bad_chat = json.loads(json.dumps(champ))
-        bad_chat["by_track"]["ordinary_daily_chat"]["ok"] = 4
-        bad_chat["total_ok"] = 36
+        bad_chat["by_track"]["ordinary_daily_chat"]["ok"] = champ["by_track"]["ordinary_daily_chat"]["ok"] - 1
+        bad_chat["total_ok"] = champ["total_ok"] - 1
         res_chat = pr.evaluate_promotion(bad_chat, champ)
         self.assertFalse(res_chat["promote"])
         self.assertTrue(any("ordinary_daily_chat_no_forgetting" in f for f in res_chat["failures"]))
@@ -216,19 +231,19 @@ class TestGhostAgentFlywheel(unittest.TestCase):
             (om / "recipes").mkdir()
             old_rev = "a" * 40
             new_rev = "b" * 40
-            (om / "recipes" / "ghost-agent-4b.toml").write_text(
-                f'[[artifacts]]\nrepo = "ferdous/ghost-agent-4b-GGUF"\nrevision = "{old_rev}"\nfiles = ["ghost-agent-4b-Q4_K_M.gguf"]\n',
+            (om / "recipes" / "ghost-agent-e2b.toml").write_text(
+                f'[[artifacts]]\nrepo = "ferdous/ghost-agent-e2b-GGUF"\nrevision = "{old_rev}"\nfiles = ["ghost-agent-e2b-Q4_K_M.gguf"]\n',
                 encoding="utf-8",
             )
             (om / "recipes" / "weights.lock.json").write_text(
-                json.dumps({f"ferdous/ghost-agent-4b-GGUF@{old_rev}": [{"path": "ghost-agent-4b-Q4_K_M.gguf", "sha256": "0" * 64, "size": 100}]}),
+                json.dumps({f"ferdous/ghost-agent-e2b-GGUF@{old_rev}": [{"path": "ghost-agent-e2b-Q4_K_M.gguf", "sha256": "0" * 64, "size": 100}]}),
                 encoding="utf-8",
             )
-            pr.update_omarchy_local_ai(om, "ferdous/ghost-agent-4b-GGUF", new_rev, "ghost-agent-4b-Q4_K_M.gguf", "1" * 64, 200)
-            self.assertIn(new_rev, (om / "recipes" / "ghost-agent-4b.toml").read_text(encoding="utf-8"))
+            pr.update_omarchy_local_ai(om, "ferdous/ghost-agent-e2b-GGUF", new_rev, "ghost-agent-e2b-Q4_K_M.gguf", "1" * 64, 200)
+            self.assertIn(new_rev, (om / "recipes" / "ghost-agent-e2b.toml").read_text(encoding="utf-8"))
             lock = json.loads((om / "recipes" / "weights.lock.json").read_text(encoding="utf-8"))
-            self.assertIn(f"ferdous/ghost-agent-4b-GGUF@{new_rev}", lock)
-            self.assertNotIn(f"ferdous/ghost-agent-4b-GGUF@{old_rev}", lock)
+            self.assertIn(f"ferdous/ghost-agent-e2b-GGUF@{new_rev}", lock)
+            self.assertNotIn(f"ferdous/ghost-agent-e2b-GGUF@{old_rev}", lock)
 
 
 if __name__ == "__main__":

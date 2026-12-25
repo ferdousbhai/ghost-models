@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Detached Colab L4 BF16 LoRA trainer + GGUF (Q4_K_M + Q8_0) exporter + 40-case eval for ghost-agent.
+# Detached Colab L4 BF16 LoRA trainer + GGUF (Q4_K_M + frozen mmproj) exporter + held-out eval for ghost-agent-e2b.
 # Usage:
 #   bash run_colab_l4.sh [base_model] [slug] [quants]
 # Example:
-#   bash run_colab_l4.sh Qwen/Qwen3-4B-Instruct-2507 ghost-agent-4b Q4_K_M,Q8_0
-#   bash run_colab_l4.sh Qwen/Qwen3.5-2B ghost-agent-2b Q4_K_M,Q8_0
+#   bash run_colab_l4.sh google/gemma-4-E2B-it ghost-agent-e2b Q4_K_M
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-BASE_MODEL="${1:-Qwen/Qwen3-4B-Instruct-2507}"
-SLUG="${2:-ghost-agent-4b}"
-QUANTS="${3:-Q4_K_M,Q8_0}"
+BASE_MODEL="${1:-google/gemma-4-E2B-it}"
+SLUG="${2:-ghost-agent-e2b}"
+QUANTS="${3:-Q4_K_M}"
+EXPORT_MMPROJ="${EXPORT_MMPROJ:-1}"
+MMPROJ_OUTTYPE="${MMPROJ_OUTTYPE:-f16}"
 DATA_DIR="${DATA_DIR:-$SCRIPT_DIR/data}"
 OUT="$SCRIPT_DIR/out/colab"
 COLAB=("${COLAB_BIN:-$HOME/.local/bin/colab}" --auth=adc)
@@ -66,12 +67,14 @@ done
 echo "=== 4. Launching detached training job on Colab L4 ==="
 LAUNCH_PY="$OUT/colab_launch_detached.py"
 SKIP_BASELINE="${SKIP_BASELINE_EVAL:-0}"
-python3 - "$LAUNCH_PY" "$BASE_MODEL" "$SLUG" "$QUANTS" "$SKIP_BASELINE" <<'PYGEN'
+python3 - "$LAUNCH_PY" "$BASE_MODEL" "$SLUG" "$QUANTS" "$SKIP_BASELINE" "$EXPORT_MMPROJ" "$MMPROJ_OUTTYPE" <<'PYGEN'
 import json, sys
 from pathlib import Path
 
-launch_py, base_model, slug, quants, skip_baseline = sys.argv[1:6]
+launch_py, base_model, slug, quants, skip_baseline, export_mmproj, mmproj_outtype = sys.argv[1:8]
 extra_flags = " --skip-baseline-eval" if skip_baseline == "1" else ""
+if export_mmproj == "1":
+    extra_flags += f" --export-mmproj --mmproj-outtype {mmproj_outtype!r}"
 runner = f"""#!/usr/bin/env bash
 set -uo pipefail
 LOG="/content/ghost_agent/out/train.log"
@@ -81,7 +84,7 @@ set -e
 tar -xzf /content/ghost_agent_bundle.tar.gz -C /content/ghost_agent
 mv /content/ghost_agent/train.jsonl /content/ghost_agent/val.jsonl /content/ghost_agent/data/
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
-pip install -q --upgrade 'transformers>=5.5' peft accelerate safetensors sentencepiece gguf huggingface-hub tokenizers
+pip install -q --upgrade 'transformers>=5.5' 'jinja2>=3.1.6' peft accelerate safetensors sentencepiece gguf huggingface-hub tokenizers
 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python3 -u /content/ghost_agent/train.py \\
   --base-model {base_model!r} \\
   --slug {slug!r} \\
@@ -166,6 +169,10 @@ echo "=== 6. Streaming reports, LoRA backup, and quantized GGUFs ==="
 "$COLAB_PY" "$SCRIPT_DIR/colab_stream_download.py" "$SESS" "content/ghost_agent/out/training_report.json" "$OUT/training_report.json"
 "$COLAB_PY" "$SCRIPT_DIR/colab_stream_download.py" "$SESS" "content/ghost_agent/out/eval40_baseline_Q4_K_M.json" "$OUT/eval40_baseline_Q4_K_M.json" || true
 "$COLAB_PY" "$SCRIPT_DIR/colab_stream_download.py" "$SESS" "content/ghost_agent/out/${SLUG}_lora.tar.gz" "$OUT/${SLUG}_lora.tar.gz"
+MMPROJ_UP="$(echo "$MMPROJ_OUTTYPE" | tr '[:lower:]' '[:upper:]')"
+if [[ "$EXPORT_MMPROJ" == "1" ]]; then
+  "$COLAB_PY" "$SCRIPT_DIR/colab_stream_download.py" "$SESS" "content/ghost_agent/out/mmproj-${SLUG}-${MMPROJ_UP}.gguf" "$OUT/mmproj-${SLUG}-${MMPROJ_UP}.gguf" || true
+fi
 IFS=',' read -r -a Q_ARR <<< "$QUANTS"
 for q in "${Q_ARR[@]}"; do
   "$COLAB_PY" "$SCRIPT_DIR/colab_stream_download.py" "$SESS" "content/ghost_agent/out/eval40_${SLUG}_${q}.json" "$OUT/eval40_${SLUG}_${q}.json" || true
