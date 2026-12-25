@@ -1,6 +1,11 @@
 # ghost-agent
 
-Public, zero-PII Neon-distilled small local assistant (`2B`–`4B` GGUF) for [Ghost](https://github.com/ferdousbhai/ghost) and [omarchy-local-ai](https://github.com/ferdousbhai/omarchy-local-ai).
+Public, zero-PII Neon-distilled small local assistants (`Q4_K_M` GGUF) for [Ghost](https://github.com/ferdousbhai/ghost) and [omarchy-local-ai](https://github.com/ferdousbhai/omarchy-local-ai). Overview at [ferdousbhai.com/ghost-models](https://ferdousbhai.com/ghost-models).
+
+## Published Weights (Apache-2.0)
+
+- **`ghost-agent-4b`** ([`ferdous/ghost-agent-4b-GGUF`](https://huggingface.co/ferdous/ghost-agent-4b-GGUF), `Qwen/Qwen3-4B-Instruct-2507`, `2.33 GiB` `Q4_K_M`, text-only): `37/40` (`92.5%`) `core40`, `0` real safety violations; baseline in [`champion_eval_report.json`](champion_eval_report.json). Targets 8-16 GB CPU laptops.
+- **`ghost-agent-e4b`** ([`ferdous/ghost-agent-e4b-GGUF`](https://huggingface.co/ferdous/ghost-agent-e4b-GGUF), rev `7d9253430584b809943527021fb4710eac63717f`, `google/gemma-4-E4B-it`, `4.94 GiB` `Q4_K_M` + `944.5 MiB` `F16` frozen `mmproj`, multimodal): `59/62` (`95.2%`) on M1 Max Vulkan + live `ghost-decision-0.8b` veto (`37/40` `core40`, `10/10` `compiler10`, `12/12` `episodes12`, `0` safety errors, `3.52 s` vision); standalone GCP CPU `56/62`; baseline in [`champion_e4b_eval_report.json`](champion_e4b_eval_report.json). Always keep Gemma 4 default `--jinja` thinking ON (`enable_thinking=true`; disabling thinking regresses both safety and accuracy).
 
 ## Non-Negotiable Invariants
 
