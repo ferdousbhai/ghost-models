@@ -18,6 +18,8 @@ flywheel/work/
 # Binary weights & archives live on Hugging Face, never in git
 *.gguf
 *.gguf.part
+*.litertlm
+*.litertlm.part
 *.tar.gz
 *.safetensors
 *.bin

@@ -16,7 +16,7 @@ jobs:
       - name: Syntax & shell checks
         run: |
           python3 -m py_compile decision/*.py decision/flywheel/*.py decision/tests/*.py agent/*.py agent/flywheel/*.py agent/tests/*.py
-          bash -n flywheel/weekly_pipeline.sh decision/run_colab_l4.sh decision/flywheel/weekly_pipeline.sh agent/run_colab_l4.sh agent/run_gcp_l4.sh agent/flywheel/weekly_pipeline.sh
+          bash -n flywheel/weekly_pipeline.sh decision/run_colab_l4.sh decision/run_gcp_l4.sh decision/flywheel/weekly_pipeline.sh agent/run_colab_l4.sh agent/run_gcp_l4.sh agent/run_gcp_litert_e2b_spike.sh agent/flywheel/weekly_pipeline.sh
       - name: Validate decision shards & zero-overlap checks
         working-directory: decision
         run: |
@@ -24,7 +24,9 @@ jobs:
           python3 build_lanes_and_merge.py --dry-run
       - name: Validate agent shards & zero-overlap checks
         working-directory: agent
-        run: python3 author_neon_dataset.py build --dry-run
+        run: |
+          python3 author_mac_neon_shard.py validate
+          python3 author_neon_dataset.py build --dry-run
       - name: Run decision unit tests
         working-directory: decision
         run: python3 -m unittest discover -s tests -v

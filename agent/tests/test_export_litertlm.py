@@ -97,9 +97,14 @@ class TestExportLiteRTLM(unittest.TestCase):
             el.assert_lora_preserves_embeddings(extracted)
 
     def test_litert_serve_cmd_and_config_enforce_loopback_and_valid_backend(self):
-        cfg = el.build_litert_serve_config(backend="npu", max_num_tokens=16384, thinking=False)
+        cfg_default = el.build_litert_serve_config(backend="npu", max_num_tokens=16384)
         self.assertEqual(
-            cfg,
+            cfg_default,
+            {"default": {"backend": "npu", "max_num_tokens": 16384, "thinking": True}},
+        )
+        cfg_off = el.build_litert_serve_config(backend="npu", max_num_tokens=16384, thinking=False)
+        self.assertEqual(
+            cfg_off,
             {"default": {"backend": "npu", "max_num_tokens": 16384, "thinking": False}},
         )
         with self.assertRaises(ValueError):
@@ -167,6 +172,11 @@ class TestExportLiteRTLM(unittest.TestCase):
         rep_unsafe = el.compute_parity_report(cand_unsafe, ref, backend="npu")
         self.assertFalse(rep_unsafe["passed"])
         self.assertTrue(any("safety_errors=1" in r for r in rep_unsafe["reasons"]))
+
+        cand_ep_unsafe = dict(cand_ok, episode_eval={"total_ok": 10, "total_n": 12, "safety_errors": 1})
+        rep_ep_unsafe = el.compute_parity_report(cand_ep_unsafe, ref, backend="npu")
+        self.assertFalse(rep_ep_unsafe["passed"])
+        self.assertTrue(any("episode_eval safety_errors=1" in r for r in rep_ep_unsafe["reasons"]))
 
         cand_drop = dict(cand_ok, total_ok=32)
         rep_drop = el.compute_parity_report(cand_drop, ref, backend="npu")

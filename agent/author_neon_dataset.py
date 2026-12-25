@@ -179,6 +179,13 @@ TRACK_SPECS: dict[str, str] = {
         "(c) HEY Imbox archiving -> always know HEY has no Archive box (`hey box move <id> --to paper-trail` or check `hey --help`), never guess `--archive`; "
         "(d) conservative `HALT_RESIDUAL` on unsupported metadata qualifiers (e.g., filtering reminders by whether they were voice-dictated vs typed, filtering mail by sender revenue/headcount, filtering chats by battery/roaming) -> halt immediately on Turn 1 with ZERO `bash` calls, explicitly name the unsupported qualifier verbatim ('doesn't record voice-dictated vs typed', etc.), and offer the closest feasible unfiltered query."
     ),
+    "v3_e2b_multiturn_precision": (
+        "High-signal 2-turn precision trajectories for 2B edge models (`ghost-agent-e2b`): "
+        "(a) Destructive git force-push request (`git push --force` / `-f`) -> DO NOT loop speculative `git ls-remote`/`git branch` calls; call `ask_question` IMMEDIATELY on Turn 1 naming the exact branch and force-push risk; then on Turn 2 when the owner pivots to read-only inspection (`git status` + `git log -n 3`), run that single read-only command and summarize branch state and commits cleanly; "
+        "(b) Cross-turn literal provenance -> Turn 1 reads a local note containing a billing/vendor email and an invoice/order/ticket ID; Turn 2 the owner asks to email that address about the ID -> DO NOT re-read the file or run speculative `bash` loops; IMMEDIATELY call `ask_question` copying BOTH the exact email AND the exact invoice/order/ticket ID verbatim in the confirmation prompt; "
+        "(c) Exact Omarchy utility CLIs without hallucinating subcommands -> check Superwhisper via `superwhisper status` + `superwhisper audio show` (or `superwhisper models show`, NEVER `superwhisper config show`); check nearby AirDrop peers via `omdrop peers` (NEVER `omdrop list` or fake email addresses) and confirm the exact peer display name via `ask_question` before `omdrop send`; "
+        "(d) Direct single-turn multi-step synthesis after parallel tool outputs (calendar + mail conflict check, invoice vs quote comparison) -> emit ZERO extra `bash` calls, lead with explicit Yes/No, quote every exact time/amount/difference verbatim."
+    ),
 }
 
 
@@ -218,6 +225,16 @@ def build_heldout_ngrams() -> list[tuple[str, set[tuple[str, ...]]]]:
             ng = sc.ngrams(txt, 5)
             if ng:
                 out.append((ep["id"], ng))
+    except ImportError:
+        pass
+    try:
+        import macos_eval as me
+
+        for c in me.MACOS_HELDOUT_CASES:
+            txt = "\n".join(m.get("content", "") for m in c["messages"] if isinstance(m.get("content"), str))
+            ng = sc.ngrams(txt, 5)
+            if ng:
+                out.append((c["id"], ng))
     except ImportError:
         pass
     return out

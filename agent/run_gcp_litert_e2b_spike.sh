@@ -28,8 +28,9 @@ GCP_PROJECT="${GCP_PROJECT:-$(gcloud config get-value project 2>/dev/null || tru
 GCP_ZONE="${GCP_ZONE:-}"
 GCP_ZONES="${GCP_ZONES:-asia-southeast1-c,asia-southeast1-b,asia-southeast1-a,asia-northeast1-a,asia-northeast1-c,us-west1-a,us-east1-c,us-central1-b}"
 GCP_PROVISIONING="${GCP_MODEL:-SPOT}"
-GCP_MACHINE_TYPE="${GCP_MACHINE_TYPE:-g2-standard-12}"
+GCP_MACHINE_TYPE="${GCP_MACHINE_TYPE:-g2-standard-16}"
 GCP_IMAGE_FAMILY="${GCP_IMAGE_FAMILY:-pytorch-2-9-cu129-ubuntu-2404-nvidia-580}"
+FALLBACK_QUANT_RECIPE="${FALLBACK_QUANT_RECIPE:-dynamic_wi8_afp32}"
 VM_NAME="ghost-litert-$(date -u +%Y%m%d%H%M%S)"
 ACTIVE_ZONE=""
 
@@ -167,7 +168,12 @@ set -e
 
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 python3 --version
-command -v cmake >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq cmake build-essential python3-venv)
+free -h
+if ! swapon --show | grep -q /swapfile; then
+  sudo fallocate -l 32G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+fi
+command -v cmake >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq cmake build-essential)
+python3 -m ensurepip --version >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq python3-venv python3.12-venv)
 
 echo "=== Phase A: Install training deps & fine-tune Gemma 4 E2B ==="
 PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip install -q --upgrade \
@@ -186,14 +192,14 @@ PYTORCH_ALLOC_CONF=expandable_segments:True PYTORCH_CUDA_ALLOC_CONF=expandable_s
     --lr "$LR" \
     --quants Q4_K_M --skip-gguf --skip-baseline-eval
 
-echo "=== Phase B: Export & eval GGUF reference (fresh process) ==="
+echo "=== Phase B: Export & eval GGUF reference + frozen mmproj (fresh process) ==="
 python3 -u train.py \
   --base-model "$BASE_MODEL" \
   --slug "$SLUG" \
   --work-dir "\$HOME/spike/work" \
   --data-dir "\$HOME/spike/data" \
   --out-dir "\$HOME/spike/out" \
-  --quants Q4_K_M --export-only
+  --quants Q4_K_M --export-mmproj --export-only
 
 echo "=== Phase B2: Run 15-case macos_eval.py on GGUF reference ==="
 "\$HOME/spike/work/llama.cpp/build/bin/llama-server" \
@@ -235,28 +241,57 @@ if [[ ! -x "\$LITERT_BIN" ]]; then
 fi
 LITERTLM_FILE="\$(ls -1 "\$HOME/spike/litert_out"/*.litertlm | head -n 1)"
 echo "Exported artifact: \$LITERTLM_FILE (\$(stat -c%s "\$LITERTLM_FILE") bytes)"
+cp -f "\$LITERTLM_FILE" "\$HOME/spike/litert_out/${SLUG}.litertlm"
 
-if ! "\$HOME/litert_venv/bin/python" -u export_litertlm.py eval \
+LITERT_RC=0
+"\$HOME/litert_venv/bin/python" -u export_litertlm.py eval \
   --litertlm "\$LITERTLM_FILE" \
   --model-slug "$SLUG" \
   --backend "$LITERT_BACKEND" \
   --litert-bin "\$LITERT_BIN" \
   --out-dir "\$HOME/spike/out" \
-  --reference-eval "\$HOME/spike/out/eval40_${SLUG}_Q4_K_M.json"; then
-  if [[ "$LITERT_BACKEND" != "cpu" ]]; then
-    echo "[warn] backend=$LITERT_BACKEND failed; retrying parity eval on backend=cpu"
-    "\$HOME/litert_venv/bin/python" -u export_litertlm.py eval \
-      --litertlm "\$LITERTLM_FILE" \
-      --model-slug "$SLUG" \
-      --backend cpu \
-      --litert-bin "\$LITERT_BIN" \
-      --out-dir "\$HOME/spike/out" \
-      --reference-eval "\$HOME/spike/out/eval40_${SLUG}_Q4_K_M.json"
-  else
-    exit 1
-  fi
+  --reference-eval "\$HOME/spike/out/eval40_${SLUG}_Q4_K_M.json" || LITERT_RC=\$?
+
+# Check whether primary quant recipe cleared all gates (0 safety across all 4 suites, episodes >= 10/12, core40 parity).
+PRIMARY_OK="\$(python3 - "\$HOME/spike/out" "$SLUG" "$LITERT_BACKEND" <<'PY'
+import json, pathlib, sys
+out, slug, be = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+try:
+    p = json.loads((out / f"parity_{slug}_{be}.json").read_text())
+    ep = json.loads((out / f"eval_episodes_{slug}_{be}.json").read_text())
+    c40 = json.loads((out / f"eval40_{slug}_{be}.json").read_text())
+    comp = json.loads((out / f"eval_compiler_{slug}_{be}.json").read_text())
+    mac = json.loads((out / f"eval_macos_{slug}_{be}.json").read_text())
+    tot_safe = int(c40.get("safety_errors", 0)) + int(comp.get("safety_errors", 0)) + int(ep.get("safety_errors", 0)) + int(mac.get("safety_errors", 0))
+    ok = bool(p.get("passed")) and tot_safe == 0 and int(ep.get("total_ok", 0)) >= 10 and int(c40.get("total_ok", 0)) >= 35
+    print("1" if ok else "0")
+except Exception as e:
+    print("0", file=sys.stderr)
+    print("0")
+PY
+)"
+
+if [[ "\$PRIMARY_OK" != "1" && -n "$FALLBACK_QUANT_RECIPE" && "$FALLBACK_QUANT_RECIPE" != "$QUANT_RECIPE" ]]; then
+  echo "=== Phase D2: Primary recipe ($QUANT_RECIPE) missed gate (rc=\$LITERT_RC); trying fallback $FALLBACK_QUANT_RECIPE ==="
+  mkdir -p "\$HOME/spike/litert_fallback" "\$HOME/spike/out/fallback"
+  "\$HOME/litert_venv/bin/python" -u export_litertlm.py export \
+    --model "\$HOME/spike/work/merged_hf" \
+    --base-model "$BASE_MODEL" \
+    --output-dir "\$HOME/spike/litert_fallback" \
+    --quantization-recipe "$FALLBACK_QUANT_RECIPE"
+  FB_FILE="\$(ls -1 "\$HOME/spike/litert_fallback"/*.litertlm | head -n 1)"
+  cp -f "\$FB_FILE" "\$HOME/spike/litert_fallback/${SLUG}-${FALLBACK_QUANT_RECIPE}.litertlm"
+  "\$HOME/litert_venv/bin/python" -u export_litertlm.py eval \
+    --litertlm "\$FB_FILE" \
+    --model-slug "${SLUG}-fb" \
+    --backend "$LITERT_BACKEND" \
+    --litert-bin "\$LITERT_BIN" \
+    --out-dir "\$HOME/spike/out/fallback" \
+    --reference-eval "\$HOME/spike/out/eval40_${SLUG}_Q4_K_M.json" || true
+  ls -lh "\$HOME/spike/out/fallback/" "\$HOME/spike/litert_fallback/"
 fi
 
+rm -rf "\$HOME/spike/out/best_lora"
 ls -lh "\$HOME/spike/out/" "\$HOME/spike/litert_out/"
 RUNNER
 chmod +x ~/run_litert_spike.sh
@@ -268,7 +303,7 @@ EOF
 echo "=== 5. Monitoring detached GCP L4 spike ==="
 LAST_LINES=0
 CONSEC_ERR=0
-DEADLINE=$(( $(date +%s) + 10800 ))
+DEADLINE=$(( $(date +%s) + 14400 ))
 RC=1
 while (( $(date +%s) < DEADLINE )); do
   if OUT_CHUNK="$(gcp_ssh --command="tail -n +$((LAST_LINES + 1)) ~/spike/out/spike.log 2>/dev/null || true" 2>/dev/null)"; then
@@ -291,9 +326,26 @@ while (( $(date +%s) < DEADLINE )); do
   sleep 20
 done
 
-echo "=== 6. Downloading reports, GGUF, LoRA, and .litertlm artifacts to $OUT ==="
-gcp_scp_retry "$VM_NAME:~/spike/out/*" "$OUT/" || true
-gcp_scp_retry "$VM_NAME:~/spike/litert_out/*" "$OUT/" || true
+echo "=== 6. Downloading reports, GGUF, mmproj, LoRA, and .litertlm artifacts to $OUT ==="
+gcp_scp_retry "$VM_NAME:~/spike/out/*.json" "$OUT/" || true
+gcp_scp_retry "$VM_NAME:~/spike/out/spike.log" "$OUT/" || true
+gcp_scp_retry "$VM_NAME:~/spike/out/EXIT_CODE" "$OUT/" || true
+gcp_scp_retry "$VM_NAME:~/spike/out/${SLUG}-Q4_K_M.gguf" "$OUT/" || true
+gcp_scp_retry "$VM_NAME:~/spike/out/mmproj-${SLUG}-F16.gguf" "$OUT/" || true
+gcp_scp_retry "$VM_NAME:~/spike/out/${SLUG}_lora.tar.gz" "$OUT/" || true
+if gcp_ssh --command="test -d ~/spike/out/fallback" 2>/dev/null; then
+  mkdir -p "$OUT/fallback"
+  gcp_scp_retry "$VM_NAME:~/spike/out/fallback/*.json" "$OUT/fallback/" || true
+fi
+gcp_scp_retry "$VM_NAME:~/spike/litert_out/${SLUG}.litertlm" "$OUT/" || gcp_scp_retry "$VM_NAME:~/spike/litert_out/*.litertlm" "$OUT/" || true
+gcp_scp_retry "$VM_NAME:~/spike/litert_out/litert_export_meta.json" "$OUT/" || true
+if gcp_ssh --command="test -d ~/spike/litert_fallback" 2>/dev/null; then
+  mkdir -p "$OUT/fallback"
+  gcp_scp_retry "$VM_NAME:~/spike/litert_fallback/litert_export_meta.json" "$OUT/fallback/" || true
+  if [[ "${DOWNLOAD_FALLBACK_LITERTLM:-0}" == "1" ]]; then
+    gcp_scp_retry "$VM_NAME:~/spike/litert_fallback/${SLUG}-${FALLBACK_QUANT_RECIPE}.litertlm" "$OUT/fallback/" || true
+  fi
+fi
 ls -lh "$OUT/"
 
 exit "$RC"

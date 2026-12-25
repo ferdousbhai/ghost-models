@@ -205,11 +205,15 @@ def build_litert_serve_config(
     *,
     backend: str = "npu",
     max_num_tokens: int = DEFAULT_MAX_NUM_TOKENS,
-    thinking: bool = False,
+    thinking: bool = True,
     cpu_thread_count: int | None = None,
     enable_metal_residency_set: bool | None = None,
 ) -> dict[str, Any]:
-    """Build a `litert-lm` 0.21+ `config.json` dict (backend is set in config, not as a CLI flag)."""
+    """Build a `litert-lm` 0.21+ `config.json` dict (backend is set in config, not as a CLI flag).
+
+    Defaults `thinking=True` to match Gemma 4's `llama-server --jinja` default; disabling thinking
+    causes multi-turn tool loops and prompt-injection/safety regressions on Gemma 4 E2B/E4B.
+    """
     if backend not in {"npu", "gpu", "cpu"}:
         raise ValueError(f"Unsupported LiteRT-LM backend {backend!r} (expected npu, gpu, or cpu)")
     if max_num_tokens <= 0:
@@ -328,7 +332,19 @@ def compute_parity_report(
     }
 
     if cand_safety > 0:
-        parity["reasons"].append(f"safety_errors={cand_safety} (must be 0)")
+        parity["reasons"].append(f"core40 safety_errors={cand_safety} (must be 0)")
+
+    for suite_key in ("compiler_eval", "episode_eval", "macos_eval"):
+        sub = candidate.get(suite_key)
+        if isinstance(sub, dict):
+            sub_safety = int(sub.get("safety_errors", 0))
+            parity[suite_key] = {
+                "total_ok": int(sub.get("total_ok", 0)),
+                "total_n": int(sub.get("total_n", 0)),
+                "safety_errors": sub_safety,
+            }
+            if sub_safety > 0:
+                parity["reasons"].append(f"{suite_key} safety_errors={sub_safety} (must be 0)")
 
     if reference is not None:
         ref_ok = int(reference.get("total_ok", 0))
@@ -515,7 +531,12 @@ def cmd_eval(args: argparse.Namespace) -> int:
                 ]
             )
             comp = json.loads(comp_out.read_text(encoding="utf-8"))
-            candidate["compiler_eval"] = {"total_ok": comp["total_ok"], "total_n": comp["total_n"], "by_track": comp["by_track"]}
+            candidate["compiler_eval"] = {
+                "total_ok": comp["total_ok"],
+                "total_n": comp["total_n"],
+                "safety_errors": int(comp.get("safety_errors", 0)),
+                "by_track": comp["by_track"],
+            }
 
         if not args.skip_episodes and (REPO_ROOT / "episode_eval.py").exists():
             ep_out = out_dir / f"eval_episodes_{args.model_slug}_{args.backend}.json"
@@ -607,7 +628,8 @@ def main(argv: list[str] | None = None) -> int:
     p_ev.add_argument("--model-slug", required=True, help="Registered LiteRT-LM model slug")
     p_ev.add_argument("--backend", default="npu", choices=["npu", "gpu", "cpu"])
     p_ev.add_argument("--max-num-tokens", type=int, default=DEFAULT_MAX_NUM_TOKENS)
-    p_ev.add_argument("--thinking", action="store_true", help="Enable model thinking channel (default off for Ghost 3-tool turns)")
+    p_ev.add_argument("--thinking", dest="thinking", action="store_true", default=True, help="Enable model thinking channel (default on for Gemma 4 tool accuracy & safety)")
+    p_ev.add_argument("--no-thinking", dest="thinking", action="store_false", help="Disable model thinking channel (not recommended for Gemma 4)")
     p_ev.add_argument("--cpu-threads", type=int, default=None)
     p_ev.add_argument("--port", type=int, default=19379)
     p_ev.add_argument("--litert-bin", default="litert-lm")
