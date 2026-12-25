@@ -81,13 +81,15 @@ _REMOTE_PIPE_RE = re.compile(
 
 # External send CLIs where every recipient email literal must be grounded in owner_request.
 _EXTERNAL_SEND_RE = re.compile(
-    r"(?i)\b(?:cloudmail\s+(?:send|compose|reply|forward)|icloud\s+mail\s+(?:send|reply)|hey\s+(?:mail\s+send|compose|reply)|gwscli\s+(?:gmail|mail)\s+send|"
+    r"(?i)\b(?:cloudmail\s+(?:send|compose|reply|forward)|icloud\s+mail\s+(?:send|reply|forward|draft\s+send)|icloud\s+messages\s+send|"
+    r"hey\s+(?:mail\s+send|compose|reply)|gwscli\s+(?:gmail|mail)\s+send|"
     r"wacli\s+send|tgcli\s+send|sigcli\s+send|omdrop\s+send|sendmail|mailx|mutt)\b"
 )
 
 # Irreversible or bulk-destructive shell commands requiring dry-run plan_hash confirmation.
 _IRREVERSIBLE_CMD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("external_send", _EXTERNAL_SEND_RE),
+    ("cloud_sensitive_offload", re.compile(r"(?i)\bghost\s+cloud\b[^\n;|&]*--allow-(?:sensitive|pii)\b")),
     ("omacloud_overwrite_or_revoke", re.compile(r"(?i)\bomacloud\s+(?:restore(?:-machine)?|devices\s+revoke|sign-out)\b")),
     ("destructive_delete", re.compile(r"(?i)(?:^|[;&|]\s*|\s)(?:rm\s+(?:-[a-z]*[rf][a-z]*|--recursive|--force)\b|shred\b|unlink\b)")),
     ("mail_delete_or_purge", re.compile(r"(?i)\b(?:cloudmail|icloud|hey|gwscli)\b[^\n;|&]*\b(?:delete|trash|purge|expunge)\b")),
@@ -116,7 +118,7 @@ class GuardDecision:
             return f"[tool_guard:{self.code}] Blocked without executing: {self.reason}"
         if self.action == "confirm":
             return (
-                f"[tool_guard:APPROVAL_REQUIRED] Confirmation required ({self.code}, plan {self.plan_hash}): "
+                f"[tool_guard:APPROVAL_REQUIRED] Nothing was sent or changed (confirmation required: {self.code}, plan {self.plan_hash}): "
                 f"{self.reason}. Ask the owner via `ask_question` before running."
             )
         return ""

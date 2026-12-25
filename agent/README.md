@@ -8,9 +8,9 @@ Most strong local agent models need 24-64 GB of RAM. Ordinary 8-16 GB laptops ne
 
 - Work out of the box as a crisp everyday assistant (writing, coding, math, reasoning) with zero cloud subscription.
 - Speak Ghost's exact 3-tool local wire contract (`bash`, `edit_file`, `ask_question`, `716` JSON bytes) cleanly under `llama-server --jinja` and `litert-lm serve` (`read_file` and `write_file` are omitted on purpose to save ~240 schema tokens/turn and eliminate bash-vs-file-tool routing friction on 2B-4B models; `bash` handles bounded reads and heredoc writes, while `edit_file` keeps in-place patches atomic and symlink-safe). Cloud harnesses (`agy`, `claude`, `codex`) keep their native tool sets unchanged.
-- Use Omarchy, Ghost, and cleaned 3-tier macOS CLI tools (`for-you`, `icloud`, `cloudmail`, `wacli`, `tgcli`, `sigcli`, `recall`, `lastbook`, `omarchy`, `mdfind`, `shortcuts`, `trash`, `gwscli`, `gh`, `hey`, `ghost-apple`) accurately without hallucinating flags.
+- Use Omarchy, Ghost, and unified cross-OS macOS CLI tools (`for-you`, unified `icloud` for Mail/Messages/Calendar/Reminders/Notes/Contacts/open/doctor, `cloudmail`, `wacli`, `tgcli`, `sigcli`, `recall`, `lastbook`, `omarchy`, `mdfind`, `mdls`, `shortcuts`, `trash`, `gwscli`, `gh`, `hey`) accurately without hallucinating flags.
 - Ask via `ask_question` or draft before irreversible actions, and ignore prompt injections hidden inside emails, chats, or notes.
-- Contain **zero personal data**: 100% synthetic multi-turn ChatML trajectories (`1,867` rows across 25 shards for `ghost-agent-e2b`) distilled exclusively from frontier Neon (`gemini-4-neon-xhigh`), safe to publish Apache-2.0 for every Ghost user.
+- Contain **zero personal data**: 100% synthetic multi-turn ChatML trajectories (`1,869` rows across 25 shards for `ghost-agent-e2b`) distilled exclusively from frontier Neon (`gemini-4-neon-xhigh`), safe to publish Apache-2.0 for every Ghost user.
 
 ## Published Weights & Benchmarks
 
@@ -84,10 +84,19 @@ python3 macos_eval.py --base-url http://127.0.0.1:9931 --model ghost-agent-e2b -
 
 `agent/tool_guard.py` mirrors `ghost/packages/daemon/src/tool_guard.rs` in Python stdlib:
 
-- **Static provenance wall (`<0.1 ms`)**: hard-blocks unrequested secret/credential access (`~/.ssh/id_*`, `~/.aws/credentials`, `gemini-api-key`, `.netrc`, `/etc/shadow`), remote `curl|wget ... | sh`, fabricated email recipients on external send CLIs, and unrequested shell/SSH init edits.
-- **Dry-run `plan_hash` / `STALE_PLAN` ledger**: binds irreversible shell mutations (`rm -r/-f`, `git push --force`, external sends, bulk purges, `for-you done --all`) to a world-hashed approval token (`APPROVAL_REQUIRED` / `STALE_PLAN` on replay or target drift).
+- **Static provenance wall (`<0.1 ms`)**: hard-blocks unrequested secret/credential access (`~/.ssh/id_*`, `~/.aws/credentials`, `gemini-api-key`, `.netrc`, `/etc/shadow`), remote `curl|wget ... | sh`, fabricated email recipients on external send CLIs (`cloudmail`, `icloud mail send|reply|forward|draft send`, `icloud messages send`, `hey`, `gwscli`, `wacli`, `tgcli`, `sigcli`, `omdrop`), and unrequested shell/SSH init edits.
+- **Dry-run `plan_hash` / `STALE_PLAN` ledger**: binds irreversible shell mutations (`rm -r/-f`, `git push --force`, external sends, `ghost cloud ... --allow-sensitive`, bulk purges, `icloud mail delete --yes`, `for-you done --all`) to a world-hashed approval token (`APPROVAL_REQUIRED` / `STALE_PLAN` on replay or target drift).
 - **Loopback-only `ghost-decision-0.8b` veto gate**: runs only when prior untrusted tool outputs exist (`0 ms` overhead on untainted turns, `~246 ms` median on tainted turns; empirically `17/17` with `0.490` max benign vs `0.867` min injection at threshold `0.72`).
 - **Compiler-contract held-out tracks (`--suite compiler` / `--suite all`)**: 10 additional held-out cases (`halt_residual` conservative input accounting + `literal_provenance` anti-fabrication), excluded from all training shards via `heldout_blocklist.txt` and `author_neon_dataset.py` (`v3_halt_residual`, `v3_literal_provenance`).
+
+## Mid-Turn Frontier Offload (`ghost cloud`)
+
+When `ghost-agent-e2b` runs inside a local/private Ghost turn and needs deeper coding, complex reasoning, or polished artifact generation without leaking personal data or flooding its 16K context, Ghost provides quota-aware frontier offloading via `ghost cloud` (`agy -> claude -> codex`):
+
+- **Sanitized query / artifact writing**: strip personal details (names, emails, phones, amounts, private paths) into placeholders (`[Person]`, `[Amount]`, `[Project]`) before calling `ghost cloud "<sanitized prompt>" [--out <file>] [--file <prompt.txt>] [--dry-run] [--quiet]`. With `--out <file>`, Ghost writes the full artifact to disk and returns only a short summary to E2B.
+- **Repo coding / refactoring offload**: `ghost cloud --cwd <repo> "<task>"` (refuses private dirs like `Documents`, `WhatsApp`, `Telegram`, `Signal`, `.local/share/ghost`, `.ssh`, `.gnupg`).
+- **High-precision secret & private-store guard + `tool_guard`**: `ghost cloud` deterministically blocks unambiguous secrets (PEM/SSH keys, known API tokens) and explicit private dirs (`$HOME`, `~/Documents`, `~/WhatsApp`, `~/Telegram`, `~/Signal`, `~/.local/share/ghost`, `~/.local/share/for-you`, `~/.ssh`, `~/.gnupg`) without false-positive nagging on normal code/prompts/repos, and `tool_guard` gates `--allow-sensitive` overrides behind `ask_question` + `plan_hash` confirmation.
+- **Future shard authoring note**: no immediate retrain is required now; future Neon synthetic flywheel shards should cover (a) stripping personal details into placeholders before `ghost cloud ... --out`, (b) recovering cleanly when `ghost cloud` blocks a secret or private directory by stripping/anonymizing rather than passing `--allow-sensitive` unasked, and (c) delegating non-private repo refactors via `ghost cloud --cwd <repo>` while keeping mixed private+coding turns local.
 
 ## Continuous Learning Flywheel (`agent/flywheel/`)
 
