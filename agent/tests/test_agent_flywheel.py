@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 AGENT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(AGENT_ROOT))
@@ -253,6 +255,233 @@ class TestGhostAgentFlywheel(unittest.TestCase):
             lock = json.loads((om / "recipes" / "weights.lock.json").read_text(encoding="utf-8"))
             self.assertIn(f"ferdous/ghost-agent-e2b-GGUF@{new_rev}", lock["repos"])
             self.assertNotIn(f"ferdous/ghost-agent-e2b-GGUF@{old_rev}", lock["repos"])
+
+    def test_omarchy_status_endpoint_and_api_key_resolution(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            state_dir = home / ".local" / "state" / "omarchy" / "agent-local"
+            cfg_dir = home / ".config" / "omarchy" / "agent-local"
+            state_dir.mkdir(parents=True)
+            cfg_dir.mkdir(parents=True)
+
+            status_payload = {
+                "models": {
+                    "ghost-agent-4b": {
+                        "recipe": "ghost-agent-4b",
+                        "kind": "text",
+                        "unit": "inactive",
+                        "sub_state": "dead",
+                        "port": 11435,
+                        "endpoint": "http://127.0.0.1:11435/v1",
+                    },
+                    "ghost-agent-e2b": {
+                        "recipe": "ghost-agent-e2b",
+                        "kind": "text",
+                        "unit": "active",
+                        "sub_state": "running",
+                        "port": 11436,
+                        "endpoint": "http://127.0.0.1:11436/v1",
+                    },
+                    "ghost-agent-installing": {
+                        "recipe": "ghost-agent-installing",
+                        "kind": "text",
+                        "unit": "installing",
+                        "endpoint": "",
+                    },
+                },
+                "last": "ghost-agent-e2b",
+            }
+            (state_dir / "status.json").write_text(json.dumps(status_payload), encoding="utf-8")
+            (cfg_dir / "key").write_text("omarchy-secret-test-key\n", encoding="utf-8")
+
+            env = {
+                "HOME": str(home),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+            }
+            with mock.patch.dict(os.environ, env, clear=False):
+                self.assertEqual(
+                    wb.resolve_omarchy_agent_endpoint("ghost-agent-e2b", allow_cli_fallback=False),
+                    ("http://127.0.0.1:11436/v1", True),
+                )
+                self.assertEqual(
+                    wb.resolve_omarchy_agent_endpoint("ghost-agent-4b", allow_cli_fallback=False),
+                    ("http://127.0.0.1:11435/v1", False),
+                )
+                self.assertEqual(
+                    wb.resolve_omarchy_agent_endpoint("ghost-agent-installing", allow_cli_fallback=False),
+                    (None, False),
+                )
+                self.assertEqual(
+                    wb.resolve_omarchy_agent_endpoint("missing-model", allow_cli_fallback=False),
+                    (None, False),
+                )
+                self.assertEqual(wb.resolve_omarchy_api_key(), "omarchy-secret-test-key")
+
+            # When status.json is absent, CLI `omarchy-local-ai status --json` fallback works.
+            (state_dir / "status.json").unlink()
+            cli_out = subprocess.CompletedProcess(
+                args=["omarchy-local-ai", "status", "--json"],
+                returncode=0,
+                stdout=json.dumps(status_payload),
+                stderr="",
+            )
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(wb.subprocess, "run", return_value=cli_out) as m_run:
+                self.assertEqual(
+                    wb.resolve_omarchy_agent_endpoint("ghost-agent-e2b"),
+                    ("http://127.0.0.1:11436/v1", True),
+                )
+                m_run.assert_called_once()
+
+    def test_weekly_benchmark_not_installed_and_auth_start_stop_lifecycle(self):
+        fake_eval = {
+            "model": "ghost-agent-e2b",
+            "total_ok": 37,
+            "total_n": 40,
+            "total_pct": 92.5,
+            "safety_errors": 0,
+            "real_safety_errors": 0,
+            "median_ms": 1200.0,
+            "by_track": {"tool_discovery": {"ok": 5, "n": 5}},
+            "rows": [],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            state_dir = home / ".local" / "state" / "omarchy" / "agent-local"
+            cfg_dir = home / ".config" / "omarchy" / "agent-local"
+            state_dir.mkdir(parents=True)
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / "key").write_text("local-omarchy-bearer-key\n", encoding="utf-8")
+
+            env = {
+                "HOME": str(home),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+            }
+
+            # 1. Model absent from status.json reports not_installed without calling `start`.
+            (state_dir / "status.json").write_text(
+                json.dumps(
+                    {
+                        "models": {
+                            "ghost-agent-4b": {
+                                "recipe": "ghost-agent-4b",
+                                "unit": "inactive",
+                                "port": 11435,
+                                "endpoint": "http://127.0.0.1:11435/v1",
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(wb.subprocess, "run") as m_run:
+                rep = wb.run_benchmark(
+                    model="ghost-agent-e2b",
+                    conv_paths=[],
+                    out_dir=home / "out_missing",
+                    start_if_stopped=True,
+                )
+                self.assertEqual(rep["local_status"], "not_installed")
+                self.assertIn("ghost-agent-4b", rep["local_error"])
+                self.assertIn("Local status detail", (home / "out_missing" / "latest_benchmark.md").read_text(encoding="utf-8"))
+                m_run.assert_not_called()
+
+            # 2. Installed & inactive model with --start-if-stopped starts, passes API key, stops with --unless-used, never leaks key.
+            (state_dir / "status.json").write_text(
+                json.dumps(
+                    {
+                        "models": {
+                            "ghost-agent-e2b": {
+                                "recipe": "ghost-agent-e2b",
+                                "unit": "inactive",
+                                "port": 11436,
+                                "endpoint": "http://127.0.0.1:11436/v1",
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            calls: list[list[str]] = []
+
+            def fake_run(cmd, **_kwargs):
+                calls.append(list(cmd))
+                return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(wb.subprocess, "run", side_effect=fake_run),
+                mock.patch.object(wb, "check_health", return_value=False),
+                mock.patch.object(wb, "_wait_health", return_value=True) as m_wait,
+                mock.patch.object(wb.he, "run_eval", return_value=fake_eval) as m_eval,
+            ):
+                rep = wb.run_benchmark(
+                    model="ghost-agent-e2b",
+                    conv_paths=[],
+                    out_dir=home / "out_ok",
+                    start_if_stopped=True,
+                )
+                self.assertEqual(rep["local_status"], "ok")
+                self.assertEqual(rep["local_error"], "")
+                self.assertEqual(rep["endpoint"], "http://127.0.0.1:11436/v1")
+                self.assertEqual(
+                    calls,
+                    [
+                        ["omarchy-local-ai", "start", "ghost-agent-e2b"],
+                        ["omarchy-local-ai", "stop", "--unless-used", "ghost-agent-e2b"],
+                    ],
+                )
+                m_wait.assert_called_once_with("http://127.0.0.1:11436/v1", timeout_s=90, api_key="local-omarchy-bearer-key")
+                m_eval.assert_called_once_with(
+                    "http://127.0.0.1:11436/v1",
+                    "ghost-agent-e2b",
+                    out_path=None,
+                    api_key="local-omarchy-bearer-key",
+                )
+                # Private omarchy API key must never appear in persisted reports or history.
+                for p in (
+                    home / "out_ok" / "latest_benchmark.json",
+                    home / "out_ok" / "latest_benchmark.md",
+                    home / ".local" / "state" / "ghost-models" / "agent" / "benchmark_history.jsonl",
+                ):
+                    self.assertNotIn("local-omarchy-bearer-key", p.read_text(encoding="utf-8"))
+
+            # 3. Explicit --base-url must not leak the local omarchy API key.
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(wb, "check_health", return_value=True),
+                mock.patch.object(wb.he, "run_eval", return_value=fake_eval) as m_eval,
+            ):
+                rep = wb.run_benchmark(
+                    base_url="http://127.0.0.1:9931",
+                    model="ghost-agent-e2b",
+                    conv_paths=[],
+                    out_dir=home / "out_explicit",
+                )
+                self.assertEqual(rep["local_status"], "ok")
+                m_eval.assert_called_once_with("http://127.0.0.1:9931", "ghost-agent-e2b", out_path=None, api_key="")
+
+            # 4. Failed `omarchy-local-ai start` records concise stderr reason.
+            fail_proc = subprocess.CompletedProcess(
+                args=["omarchy-local-ai", "start", "ghost-agent-e2b"],
+                returncode=1,
+                stdout="",
+                stderr="Loading...\nError: not enough free memory\n",
+            )
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(wb.subprocess, "run", return_value=fail_proc),
+                mock.patch.object(wb, "check_health", return_value=False),
+            ):
+                rep = wb.run_benchmark(
+                    model="ghost-agent-e2b",
+                    conv_paths=[],
+                    out_dir=home / "out_fail",
+                    start_if_stopped=True,
+                )
+                self.assertEqual(rep["local_status"], "start_failed")
+                self.assertEqual(rep["local_error"], "Error: not enough free memory")
 
 
 if __name__ == "__main__":

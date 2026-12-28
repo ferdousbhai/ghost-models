@@ -83,6 +83,7 @@ print(json.dumps({
     "train_recommended": bool(trig.get("train_recommended")),
     "reasons": ", ".join(trig.get("reasons") or []),
     "local": l_str,
+    "local_error": str(d.get("local_error") or ""),
     "champion": c_str,
     "mined_failures": aud.get("mined_failures", 0),
     "since_iso": aud.get("since_iso", ""),
@@ -93,15 +94,18 @@ PY
 TRAIN_REC="$(python3 -c 'import json,sys; print("1" if json.loads(sys.argv[1])["train_recommended"] else "0")' "$SUMMARY_JSON")"
 REASONS="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["reasons"])' "$SUMMARY_JSON")"
 LOCAL_SCORE="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["local"])' "$SUMMARY_JSON")"
+LOCAL_ERROR="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["local_error"])' "$SUMMARY_JSON")"
 CHAMP_SCORE="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["champion"])' "$SUMMARY_JSON")"
 MINED="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["mined_failures"])' "$SUMMARY_JSON")"
 SINCE_ISO="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["since_iso"])' "$SUMMARY_JSON")"
 
 if [[ "$MODE" == "benchmark-only" ]] || { [[ "$MODE" == "auto" ]] && [[ "$TRAIN_REC" != "1" ]]; }; then
   echo "=== Benchmark complete; skipping retraining (mode=$MODE, train_recommended=$TRAIN_REC, reasons=$REASONS) ==="
+  SNIPPET="Mined failures: $MINED · Retrain skipped ($REASONS). Report: $STATE_ROOT/latest_benchmark.md"
+  [[ -n "$LOCAL_ERROR" ]] && SNIPPET="$LOCAL_ERROR · $SNIPPET"
   post_for_you \
     "Ghost Agent weekly benchmark: Local $LOCAL_SCORE (champion $CHAMP_SCORE)" \
-    "Mined failures: $MINED · Retrain skipped ($REASONS). Report: $STATE_ROOT/latest_benchmark.md"
+    "$SNIPPET"
   exit 0
 fi
 
