@@ -13,6 +13,7 @@
 # - NEVER uploads to Hugging Face or swaps live weights without explicit human approval:
 #   surfaces a summary card in `for-you add` with exact Local vs Candidate vs Google scores.
 set -euo pipefail
+umask 077
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODE="auto"
@@ -36,7 +37,7 @@ STATE_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/ghost-decision"
 RUN_DATE="$(date -u +%Y-%m-%d)"
 RUN_DIR="$STATE_ROOT/runs/$RUN_DATE"
 mkdir -p "$STATE_ROOT" "$RUN_DIR"
-chmod 700 "$STATE_ROOT" "$RUN_DIR"
+chmod 700 "$STATE_ROOT" "$STATE_ROOT/runs" "$RUN_DIR"
 
 post_for_you() {
   local title="$1"
@@ -163,7 +164,7 @@ NEON_ARGS=(
 python3 flywheel/neon_teacher.py "${NEON_ARGS[@]}"
 
 TWINS_SHARD="$NEON_DIR/merged/train_twins.jsonl"
-if [[ -f "$NEON_DIR/merged/regression_twins.jsonl" ]]; then
+if [[ -s "$NEON_DIR/merged/regression_twins.jsonl" ]]; then
   cp "$NEON_DIR/merged/regression_twins.jsonl" "$STATE_ROOT/regression_twins.jsonl"
   chmod 600 "$STATE_ROOT/regression_twins.jsonl"
 fi

@@ -16,6 +16,8 @@ Single training, evaluation, and continuous learning repository for all local Gh
 
 ## Canonical Checks
 
+- All canonical checks below must pass locally and GitHub Actions CI must stay green on every `main` push; never upload weights to Hugging Face or update `omarchy-local-ai` pins without explicit human `"go"`.
+
 ```sh
 python3 -m py_compile decision/*.py decision/flywheel/*.py decision/tests/*.py agent/*.py agent/flywheel/*.py agent/tests/*.py
 bash -n flywheel/weekly_pipeline.sh decision/run_colab_l4.sh decision/run_gcp_l4.sh decision/flywheel/weekly_pipeline.sh agent/run_colab_l4.sh agent/run_gcp_l4.sh agent/run_gcp_litert_e2b_spike.sh agent/flywheel/weekly_pipeline.sh

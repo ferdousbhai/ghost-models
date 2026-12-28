@@ -147,6 +147,9 @@ while time.monotonic() - t0 < 7200:
             consecutive_errs = 0
         r_rc = get_file("content/ghost_agent/out/EXIT_CODE")
         if r_rc.status_code == 200:
+            r_log2 = get_file("content/ghost_agent/out/train.log")
+            if r_log2.status_code == 200 and len(r_log2.text) > last_len:
+                print(r_log2.text[last_len:], end="", flush=True)
             rc = int(r_rc.text.strip())
             print(f"\n=== Detached Colab job finished with EXIT_CODE={rc} ({time.monotonic()-t0:.0f}s) ===", flush=True)
             if rc != 0:

@@ -461,14 +461,13 @@ def merge_synthetic_twins(
             train_twins.append(row)
 
     all_reg = existing_reg_rows + new_reg_twins
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "train_twins.jsonl").write_text(
+    write_private(
+        out_dir / "train_twins.jsonl",
         "\n".join(json.dumps(r, ensure_ascii=False) for r in train_twins) + ("\n" if train_twins else ""),
-        encoding="utf-8",
     )
-    (out_dir / "regression_twins.jsonl").write_text(
+    write_private(
+        out_dir / "regression_twins.jsonl",
         "\n".join(json.dumps(r, ensure_ascii=False) for r in all_reg) + ("\n" if all_reg else ""),
-        encoding="utf-8",
     )
     report = {
         "kept_total": len(kept),
@@ -477,7 +476,7 @@ def merge_synthetic_twins(
         "total_regression_twins": len(all_reg),
         "dropped": dict(dropped),
     }
-    (out_dir / "merge_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    write_private(out_dir / "merge_report.json", json.dumps(report, indent=2) + "\n")
     return report
 
 

@@ -228,12 +228,14 @@ def update_omarchy_local_ai(
     recipe_path.write_text(new_recipe, encoding="utf-8")
 
     lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
-    for k in [k for k in lock_data if k.startswith(f"{hf_repo}@")]:
-        del lock_data[k]
-    lock_data[f"{hf_repo}@{hf_revision}"] = [
+    repos = lock_data.setdefault("repos", {})
+    for k in [k for k in repos if k.startswith(f"{hf_repo}@")]:
+        del repos[k]
+    repos[f"{hf_repo}@{hf_revision}"] = [
         {"path": gguf_file, "sha256": sha256.lower(), "size": int(size_bytes)}
     ]
-    lock_path.write_text(json.dumps(dict(sorted(lock_data.items())), indent=2) + "\n", encoding="utf-8")
+    lock_data["repos"] = dict(sorted(repos.items()))
+    lock_path.write_text(json.dumps(lock_data, indent=2) + "\n", encoding="utf-8")
     return {"recipe": str(recipe_path), "weights_lock": str(lock_path), "lock_key": f"{hf_repo}@{hf_revision}"}
 
 

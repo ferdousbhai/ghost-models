@@ -50,6 +50,16 @@ def xdg_state_dir() -> Path:
     return base / "ghost-models" / "agent"
 
 
+def _ensure_private_state_parents(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for d in (path.parent.parent, path.parent):
+        if d.name in {"ghost-models", "agent", "runs"}:
+            try:
+                os.chmod(d, 0o700)
+            except OSError:
+                pass
+
+
 def resolve_since_iso(since_override: str, state_dir: Path, *, lookback_days: int = DEFAULT_LOOKBACK_DAYS) -> str:
     """Resolve incremental window: explicit --since > cursor.json > rolling N-day lookback."""
     if since_override:
@@ -73,7 +83,7 @@ def advance_cursor(state_dir: Path, *, since_iso: str = "") -> str:
 
 
 def append_private_jsonl(path: Path, row: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _ensure_private_state_parents(path)
     try:
         os.chmod(path.parent, 0o700)
     except OSError:
@@ -274,7 +284,8 @@ def run_benchmark(
 
         try:
             if local_status == "ok" and endpoint:
-                local_eval = he.run_eval(endpoint, model, out_path=out_dir / "eval40_local.json")
+                local_eval = he.run_eval(endpoint, model, out_path=None)
+                ma.write_private(out_dir / "eval40_local.json", json.dumps(local_eval, indent=2) + "\n")
         finally:
             if started_by_us:
                 subprocess.run(["omarchy-local-ai", "stop", model], capture_output=True, text=True)

@@ -4,7 +4,7 @@
 # and run side-by-side 40-case + compiler + episode tool-calling parity evals before deleting the VM.
 #
 # Usage:
-#   GCP_PROJECT=gen-lang-client-0701601401 bash run_gcp_litert_e2b_spike.sh [base_model] [slug] [quant_recipe]
+#   GCP_PROJECT=<your-gcp-project> bash run_gcp_litert_e2b_spike.sh [base_model] [slug] [quant_recipe]
 #
 # After downloading the `.litertlm` artifact to a macOS 27+ Apple Silicon Mac, verify real ANE parity:
 #   python3 export_litertlm.py eval \
@@ -291,7 +291,7 @@ if [[ "\$PRIMARY_OK" != "1" && -n "$FALLBACK_QUANT_RECIPE" && "$FALLBACK_QUANT_R
   ls -lh "\$HOME/spike/out/fallback/" "\$HOME/spike/litert_fallback/"
 fi
 
-rm -rf "\$HOME/spike/out/best_lora"
+rm -rf "\${HOME:?}/spike/out/best_lora"
 ls -lh "\$HOME/spike/out/" "\$HOME/spike/litert_out/"
 RUNNER
 chmod +x ~/run_litert_spike.sh
@@ -314,6 +314,9 @@ while (( $(date +%s) < DEADLINE )); do
       LAST_LINES=$(( LAST_LINES + ADDED ))
     fi
     if GOT_RC="$(gcp_ssh --command="cat ~/spike/out/EXIT_CODE 2>/dev/null" 2>/dev/null)" && [[ "$GOT_RC" =~ ^[0-9]+$ ]]; then
+      if TAIL_CHUNK="$(gcp_ssh --command="tail -n +$((LAST_LINES + 1)) ~/spike/out/spike.log 2>/dev/null || true" 2>/dev/null)" && [[ -n "$TAIL_CHUNK" ]]; then
+        printf '%s\n' "$TAIL_CHUNK"
+      fi
       RC="$GOT_RC"
       echo "=== Detached GCP L4 spike finished with EXIT_CODE=$RC ==="
       break

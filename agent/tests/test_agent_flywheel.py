@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -120,6 +121,8 @@ class TestGhostAgentFlywheel(unittest.TestCase):
             self.assertEqual(rep["train_twins"] + rep["new_regression_twins"], 10)
             self.assertIn("pii_home_path_leak", rep["dropped"])
             self.assertTrue(any("heldout_overlap" in k for k in rep["dropped"]))
+            self.assertEqual(os.stat(root / "merged" / "train_twins.jsonl").st_mode & 0o777, 0o600)
+            self.assertEqual(os.stat(root / "merged" / "regression_twins.jsonl").st_mode & 0o777, 0o600)
 
             # Verify extra_shard + override_weight integrates into train only (never val)
             base_dir = root / "raw_base"
@@ -175,6 +178,12 @@ class TestGhostAgentFlywheel(unittest.TestCase):
             res = nt.run_neon_teacher(out_dir=root / "neon", mock_file=mock)
             self.assertEqual(res["raw_lines"], 1)
             self.assertEqual(res["merged"]["kept_total"], 1)
+            self.assertEqual(os.stat(root / "neon" / "raw_neon_twins.jsonl").st_mode & 0o777, 0o600)
+
+            prompt_txt = (root / "neon" / "teacher_prompt.txt").read_text(encoding="utf-8")
+            self.assertIn(he.COMPILER_HELDOUT_CASES[0]["messages"][0]["content"], prompt_txt)
+            with self.assertRaises(ValueError):
+                nt.assert_frontier_neon_model("gemini-2.5-flash")
 
             champ = pr.extract_metrics(json.loads(pr.DEFAULT_CHAMPION.read_text(encoding="utf-8")))
             t_idle = wb.compute_trigger(None, champ, {"mined_failures": 3})
@@ -236,14 +245,14 @@ class TestGhostAgentFlywheel(unittest.TestCase):
                 encoding="utf-8",
             )
             (om / "recipes" / "weights.lock.json").write_text(
-                json.dumps({f"ferdous/ghost-agent-e2b-GGUF@{old_rev}": [{"path": "ghost-agent-e2b-Q4_K_M.gguf", "sha256": "0" * 64, "size": 100}]}),
+                json.dumps({"repos": {f"ferdous/ghost-agent-e2b-GGUF@{old_rev}": [{"path": "ghost-agent-e2b-Q4_K_M.gguf", "sha256": "0" * 64, "size": 100}]}}),
                 encoding="utf-8",
             )
             pr.update_omarchy_local_ai(om, "ferdous/ghost-agent-e2b-GGUF", new_rev, "ghost-agent-e2b-Q4_K_M.gguf", "1" * 64, 200)
             self.assertIn(new_rev, (om / "recipes" / "ghost-agent-e2b.toml").read_text(encoding="utf-8"))
             lock = json.loads((om / "recipes" / "weights.lock.json").read_text(encoding="utf-8"))
-            self.assertIn(f"ferdous/ghost-agent-e2b-GGUF@{new_rev}", lock)
-            self.assertNotIn(f"ferdous/ghost-agent-e2b-GGUF@{old_rev}", lock)
+            self.assertIn(f"ferdous/ghost-agent-e2b-GGUF@{new_rev}", lock["repos"])
+            self.assertNotIn(f"ferdous/ghost-agent-e2b-GGUF@{old_rev}", lock["repos"])
 
 
 if __name__ == "__main__":

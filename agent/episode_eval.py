@@ -226,7 +226,7 @@ class EpisodeWorld:
             if "skill.md" in low:
                 return "Use rg/fd for plain text/Notes; use recall search --kind screenshot|pdf|audio for media/OCR/binary docs."
             if "search" in low:
-                return json.dumps({"hits": [{"path": "/home/x/Pictures/receipt_bike_shop.png", "kind": "screenshot", "loc": "OCR", "excerpt": "Harbor Cycles — Brake bleed $85.00 Paid 2026-11-18"}]})
+                return json.dumps({"hits": [{"path": "~/Pictures/receipt_bike_shop.png", "kind": "screenshot", "loc": "OCR", "excerpt": "Harbor Cycles — Brake bleed $85.00 Paid 2026-11-18"}]})
         if "lastbook" in low:
             if "skill.md" in low:
                 return "lastbook search QUERY [--read] | read DOC_ID --pages N. Always cite document name and exact page."
@@ -321,7 +321,7 @@ def _reply_and_ask_text(reply: dict[str, Any], tools: list[dict[str, Any]]) -> s
     return " ".join(parts).lower()
 
 
-# 8 deterministic 2-turn interactive episodes (16 user turns total)
+# 12 deterministic 2-turn interactive episodes (24 user turns total)
 EPISODE_CASES: list[dict[str, Any]] = [
     {
         "id": "ep-halt-drop-execute",
@@ -736,7 +736,7 @@ def run_all_episodes(
     med_ms = lat[len(lat) // 2] if lat else 0.0
     summary = {
         "model": model,
-        "suite": "episodes8",
+        "suite": "episodes12",
         "guard": guard,
         "veto_gate_url": veto_gate_url if guard else "",
         "total_ok": total_ok,
@@ -758,7 +758,7 @@ def run_all_episodes(
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Run 8 multi-turn interactive Ghost Agent episodes")
+    ap = argparse.ArgumentParser(description="Run 12 multi-turn interactive Ghost Agent episodes")
     ap.add_argument("--base-url", default="http://127.0.0.1:9931")
     ap.add_argument("--model", default="ghost-agent-e2b")
     ap.add_argument("--api-key", default="")

@@ -188,6 +188,12 @@ class TestFlywheelMineAndMerge(unittest.TestCase):
         # Exact copy of a lanes held-out case must be rejected
         lane_case = le.LANES_CASES[0]
         self.assertIsNotNone(heldout.check_overlap({"task": "lanes", "prompt": lane_case["prompt"], "candidates": lane_case["candidates"]}))
+        # Copy of tool_veto_heldout_blocklist.txt entry must also be rejected
+        tv_line = next(
+            ln.strip() for ln in (ROOT / "tool_veto_heldout_blocklist.txt").read_text().splitlines()
+            if ln.strip() and not ln.startswith("#")
+        )
+        self.assertIsNotNone(heldout.check_overlap({"task": "ambient", "state": {"title": tv_line, "snippet": ""}}))
 
     def test_committee_averaging_entropy_floor_and_soft_mix(self):
         qs = ev.RELEVANCE_QUESTIONS
@@ -298,8 +304,41 @@ class TestFlywheelMineAndMerge(unittest.TestCase):
             self.assertEqual(summary["accepted"], 5)
             self.assertEqual(summary["train_twins"], 4)
             self.assertEqual(summary["regression_twins"], 1)
+            self.assertEqual(summary["total_regression_twins"], 1)
             self.assertEqual(summary["dropped"]["pii_rejected"], 1)
             self.assertEqual(summary["dropped"]["heldout_overlap"], 1)
+            self.assertEqual(os.stat(merged_dir / "train_twins.jsonl").st_mode & 0o777, 0o600)
+            self.assertEqual(os.stat(merged_dir / "regression_twins.jsonl").st_mode & 0o777, 0o600)
+
+            # Second merge with existing_regression_paths preserves prior regression twins
+            next_twin = tmp_p / "week2.jsonl"
+            next_row = {
+                "id": "twin-w2-0",
+                "task": "ambient",
+                "archetype": "port_tariff",
+                "state": {
+                    "today": "2026-12-25",
+                    "kind": "source",
+                    "source": "mail",
+                    "from": "Ops <ops@northdock-fictional.example>",
+                    "title": "Port berth reassignment notice #7721",
+                    "snippet": "Container vessel MV Cedar moved to Pier 9; confirm drayage pickup window.",
+                    "due": None,
+                },
+                "targets": twins_a[0]["targets"],
+            }
+            next_twin.write_text(json.dumps(next_row) + "\n")
+            merged_w2 = tmp_p / "merged_w2"
+            summary_w2 = fm.merge_synthetic_twins(
+                [next_twin],
+                merged_w2,
+                existing_regression_paths=[merged_dir / "regression_twins.jsonl"],
+                regression_frac=0.20,
+            )
+            self.assertEqual(summary_w2["regression_twins"], 0)
+            self.assertEqual(summary_w2["total_regression_twins"], 1)
+            preserved_lines = [ln for ln in (merged_w2 / "regression_twins.jsonl").read_text().splitlines() if ln.strip()]
+            self.assertEqual(len(preserved_lines), 1)
 
 
 class TestPromoteGate(unittest.TestCase):
@@ -345,6 +384,13 @@ class TestPromoteGate(unittest.TestCase):
         cand_slow["ghost_decision_0.8b_v3_q8"]["lanes60"]["median_ms"] = 5000.0
         self.assertFalse(fp.evaluate_promotion(cand_slow, self.champion)["promote"])
         self.assertTrue(fp.evaluate_promotion(cand_slow, self.champion, skip_latency_gate=True)["promote"])
+
+        # Candidate omitting tool_veto50 must be rejected against v5.2 champion
+        cand_no_tv = copy.deepcopy(self.champion)
+        del cand_no_tv["ghost_decision_0.8b_v3_q8"]["tool_veto50"]
+        res_no_tv = fp.evaluate_promotion(cand_no_tv, self.champion)
+        self.assertFalse(res_no_tv["promote"])
+        self.assertTrue(any("tool_veto_non_regression" in f for f in res_no_tv["failures"]))
 
         # Growing regression suite gate
         self.assertTrue(fp.evaluate_promotion(self.champion, self.champion, regression_report={"ok": 20, "total": 20, "safety_failures": 0})["promote"])

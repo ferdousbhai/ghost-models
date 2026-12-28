@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-COLAB="${COLAB_BIN:-$HOME/.local/bin/colab} --auth=adc"
+COLAB=("${COLAB_BIN:-$HOME/.local/bin/colab}" --auth=adc)
 COLAB_PY="${COLAB_PYTHON:-$HOME/.local/share/uv/tools/google-colab-cli/bin/python3}"
 SESS="${COLAB_SESSION:-for-you-dec-train}"
 DATA_DIR="${1:-$SCRIPT_DIR/data_v3}"
@@ -11,12 +11,12 @@ mkdir -p "$OUT"
 
 cleanup() {
     echo "=== [trap] Stopping Colab session $SESS ==="
-    $COLAB stop -s "$SESS" || true
-    $COLAB usage || true
+    "${COLAB[@]}" stop -s "$SESS" || true
+    "${COLAB[@]}" usage || true
 }
 trap cleanup EXIT
 
-echo "=== 1. Packing unified training & 200-case eval bundle ==="
+echo "=== 1. Packing unified training & 250-case eval bundle ==="
 BUNDLE="$OUT/train_bundle.tar.gz"
 tar -czf "$BUNDLE" \
     -C "$SCRIPT_DIR" train.py ghost_decision_eval.py lanes_eval.py tool_veto_eval.py probe_google_teacher.py ghost_systemone_eval.py ghost_triage_eval.py \
@@ -26,12 +26,12 @@ ls -lh "$BUNDLE"
 alloc_and_verify() {
     local gpu="$1"
     echo "=== 2. Allocating Colab $gpu GPU VM ($SESS) ==="
-    $COLAB stop -s "$SESS" 2>/dev/null || true
-    $COLAB new --gpu "$gpu" -s "$SESS" || return 1
-    $COLAB sessions
+    "${COLAB[@]}" stop -s "$SESS" 2>/dev/null || true
+    "${COLAB[@]}" new --gpu "$gpu" -s "$SESS" || return 1
+    "${COLAB[@]}" sessions
     sleep 4
     echo "=== 2b. Verifying kernel websocket handshake (bounded 30s) ==="
-    timeout --kill-after=5 30 $COLAB exec -s "$SESS" --timeout 20 <<< 'print("KERNEL_READY", flush=True)'
+    timeout --kill-after=5 30 "${COLAB[@]}" exec -s "$SESS" --timeout 20 <<< 'print("KERNEL_READY", flush=True)'
 }
 
 if ! alloc_and_verify L4; then
@@ -41,7 +41,7 @@ fi
 
 echo "=== 3. Uploading bundle into /content/train_bundle_v3.tar.gz (with retry) ==="
 for try in 1 2 3; do
-    if $COLAB upload -s "$SESS" "$BUNDLE" "/content/train_bundle_v3.tar.gz"; then
+    if "${COLAB[@]}" upload -s "$SESS" "$BUNDLE" "/content/train_bundle_v3.tar.gz"; then
         break
     fi
     [ "$try" -eq 3 ] && exit 1
@@ -80,11 +80,11 @@ pid = subprocess.check_output(cmd, shell=True, text=True).strip()
 print(f"DETACHED_PID={pid}", flush=True)
 PYEOF
 
-timeout --kill-after=10 60 $COLAB exec -s "$SESS" --timeout 45 -f "$LAUNCH_PY"
+timeout --kill-after=10 60 "${COLAB[@]}" exec -s "$SESS" --timeout 45 -f "$LAUNCH_PY"
 
 echo "=== 5. Monitoring via stateless HTTPS + 4m kernel keepalive heartbeat ==="
 "$COLAB_PY" - "$SESS" "${COLAB_BIN:-$HOME/.local/bin/colab}" <<'PYEOF'
-import subprocess, sys, time, requests
+import re, subprocess, sys, time, requests
 from colab_cli.common import AuthProvider, state
 
 state.auth_provider = AuthProvider.ADC
@@ -133,7 +133,8 @@ while time.monotonic() - t0 < max_secs:
         raise
     except Exception as e:
         consecutive_errs += 1
-        print(f"\n[monitor warn #{consecutive_errs}] {e}", flush=True)
+        msg = re.sub(r"colab-runtime-proxy-token=[^&\s'\"]+", "colab-runtime-proxy-token=REDACTED", str(e))
+        print(f"\n[monitor warn #{consecutive_errs}] {msg[:240]}", flush=True)
         if consecutive_errs >= 15:
             raise SystemExit("Too many consecutive HTTPS monitor failures")
     time.sleep(20)
@@ -150,9 +151,11 @@ for fn in \
     eval100_ghost_decision_0.8b_v3_q8.json \
     eval60_lanes_ghost_decision_0.8b_v3_q8.json \
     eval40_ghost_decision_0.8b_v3_q8.json \
+    eval50_tool_veto_ghost_decision_0.8b_v3_q8.json \
     eval100_ghost_decision_0.8b_v3_text_q8.json \
     eval60_lanes_ghost_decision_0.8b_v3_text_q8.json \
     eval40_ghost_decision_0.8b_v3_text_q8.json \
+    eval50_tool_veto_ghost_decision_0.8b_v3_text_q8.json \
     ghost_decision_lora.tar.gz \
     ghost-decision-0.8b-Q8_0.gguf
 do

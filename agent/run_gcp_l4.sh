@@ -22,6 +22,10 @@ EPOCHS="${EPOCHS:-2}"
 LR="${LR:-7e-5}"
 EXPORT_MMPROJ="${EXPORT_MMPROJ:-1}"
 MMPROJ_OUTTYPE="${MMPROJ_OUTTYPE:-f16}"
+case "$MMPROJ_OUTTYPE" in
+  f16|bf16|f32|q8_0) ;;
+  *) echo "Invalid MMPROJ_OUTTYPE: $MMPROJ_OUTTYPE (expected f16|bf16|f32|q8_0)" >&2; exit 2 ;;
+esac
 
 GCP_PROJECT="${GCP_PROJECT:-$(gcloud config get-value project 2>/dev/null || true)}"
 GCP_ZONE="${GCP_ZONE:-}"
@@ -198,6 +202,7 @@ echo "=== 5. Monitoring detached GCP L4 job ==="
 LAST_LINES=0
 CONSEC_ERR=0
 DEADLINE=$(( $(date +%s) + 10800 ))
+DONE=0
 while (( $(date +%s) < DEADLINE )); do
   if OUT_CHUNK="$(gcp_ssh --command="tail -n +$((LAST_LINES + 1)) ~/ghost_agent/out/train.log 2>/dev/null || true" 2>/dev/null)"; then
     CONSEC_ERR=0
@@ -207,8 +212,12 @@ while (( $(date +%s) < DEADLINE )); do
       LAST_LINES=$(( LAST_LINES + ADDED ))
     fi
     if RC="$(gcp_ssh --command="cat ~/ghost_agent/out/EXIT_CODE 2>/dev/null" 2>/dev/null)" && [[ "$RC" =~ ^[0-9]+$ ]]; then
+      if TAIL_CHUNK="$(gcp_ssh --command="tail -n +$((LAST_LINES + 1)) ~/ghost_agent/out/train.log 2>/dev/null || true" 2>/dev/null)" && [[ -n "$TAIL_CHUNK" ]]; then
+        printf '%s\n' "$TAIL_CHUNK"
+      fi
       echo "=== Detached GCP L4 job finished with EXIT_CODE=$RC ==="
       (( RC == 0 )) || exit "$RC"
+      DONE=1
       break
     fi
   else
@@ -218,6 +227,7 @@ while (( $(date +%s) < DEADLINE )); do
   fi
   sleep 20
 done
+(( DONE )) || { echo "Timed out waiting for detached GCP L4 job" >&2; exit 1; }
 
 echo "=== 6. Downloading reports, LoRA backup, and quantized GGUFs ==="
 gcp_scp_retry "$VM_NAME:~/ghost_agent/out/training_report.json" "$OUT/training_report.json"

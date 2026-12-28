@@ -4,6 +4,7 @@ __pycache__/
 .DS_Store
 
 # Generated training splits, caches, logs & work dirs (never commit PII or raw exports)
+decision/data/
 decision/data_v2/
 decision/data_v3/
 decision/out/
@@ -14,6 +15,10 @@ agent/out/
 agent/work/
 agent/flywheel/work/
 flywheel/work/
+.conversation.jsonl
+*.conversation.jsonl
+.env
+.env.*
 
 # Binary weights & archives live on Hugging Face, never in git
 *.gguf
@@ -23,3 +28,6 @@ flywheel/work/
 *.tar.gz
 *.safetensors
 *.bin
+*.pt
+*.pth
+*.ckpt

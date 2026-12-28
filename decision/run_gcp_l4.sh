@@ -173,6 +173,7 @@ echo "=== 5. Monitoring detached GCP L4 job ==="
 LAST_LINES=0
 CONSEC_ERR=0
 DEADLINE=$(( $(date +%s) + 10800 ))
+DONE=0
 while (( $(date +%s) < DEADLINE )); do
   if OUT_CHUNK="$(gcp_ssh --command="tail -n +$((LAST_LINES + 1)) ~/ghost_decision/out/train.log 2>/dev/null || true" 2>/dev/null)"; then
     CONSEC_ERR=0
@@ -182,8 +183,12 @@ while (( $(date +%s) < DEADLINE )); do
       LAST_LINES=$(( LAST_LINES + ADDED ))
     fi
     if RC="$(gcp_ssh --command="cat ~/ghost_decision/out/EXIT_CODE 2>/dev/null" 2>/dev/null)" && [[ "$RC" =~ ^[0-9]+$ ]]; then
+      if TAIL_CHUNK="$(gcp_ssh --command="tail -n +$((LAST_LINES + 1)) ~/ghost_decision/out/train.log 2>/dev/null || true" 2>/dev/null)" && [[ -n "$TAIL_CHUNK" ]]; then
+        printf '%s\n' "$TAIL_CHUNK"
+      fi
       echo "=== Detached GCP L4 job finished with EXIT_CODE=$RC ==="
       (( RC == 0 )) || exit "$RC"
+      DONE=1
       break
     fi
   else
@@ -193,6 +198,7 @@ while (( $(date +%s) < DEADLINE )); do
   fi
   sleep 20
 done
+(( DONE )) || { echo "Timed out waiting for detached GCP L4 job" >&2; exit 1; }
 
 echo "=== 6. Downloading reports, LoRA backup, templates, and Q8_0 GGUF ==="
 for fn in \

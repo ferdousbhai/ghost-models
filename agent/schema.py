@@ -92,12 +92,19 @@ DEFAULT_SYSTEM_PROMPT = (
 VALID_ROLES = {"system", "user", "assistant", "tool"}
 
 # Deterministic zero-PII & cleanliness regex guards (public synthetic shards only).
-_HOME_PATH_RE = re.compile(r"/(?:home|Users)/[a-zA-Z0-9._-]+/")
+_HOME_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9._~/-])/(?:home|Users)/[^\s/\"'<>|]+/|[A-Za-z]:\\Users\\[^\s\"'<>|]+"
+)
 _SECRET_RE = re.compile(
-    r"(?:AIzaSy[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._-]{20,})"
+    r"(?:AIza[0-9A-Za-z_-]{20,}|(?:ghp|gho|ghu|ghs|ghr)_[0-9A-Za-z]{20,}|"
+    r"sk-(?:proj-|ant-)?[0-9A-Za-z_-]{16,}|xox[bpars]-[0-9A-Za-z-]{10,}|"
+    r"AKIA[0-9A-Z]{16}|hf_[0-9A-Za-z]{20,}|Bearer\s+[0-9A-Za-z._~+/=-]{20,}|"
+    r"BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY)"
 )
 _REAL_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@(?!example\.(?:com|org|net)\b|.*\.example\b|.*\.test\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_PLACEHOLDER_RE = re.compile(r"<(?:EMAIL|PHONE|HOME_PATH|SECRET|OTP_CODE|NAME)_\d*>")
+_PLACEHOLDER_RE = re.compile(
+    r"<(?:(?:EMAIL|PHONE|IP|NAME)_\d+|HOME_PATH|SECRET|SSN|ACCOUNT_NUM|ORDER_ID|NUM_ID|OTP_CODE|REDACTED)(?:_\d+)?>"
+)
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
 

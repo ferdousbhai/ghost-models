@@ -1,21 +1,22 @@
 # ghost-decision
 
-Dataset, Neon / Google teacher distillation, BF16 LoRA fine-tuning, 200-case `/v1/systemone` evaluation, and recursive data flywheel for [`ferdous/ghost-decision-0.8b-GGUF`](https://huggingface.co/ferdous/ghost-decision-0.8b-GGUF) (Apache-2.0, `774 MiB` Q8_0 CPU classifier shared by [Ghost](https://github.com/ferdousbhai/ghost) and [For you](https://github.com/ferdousbhai/for-you) via [omarchy-local-ai](https://github.com/ferdousbhai/omarchy-local-ai)).
+Dataset, Neon / Google teacher distillation, BF16 LoRA fine-tuning, 250-case `/v1/systemone` evaluation, and recursive data flywheel for [`ferdous/ghost-decision-0.8b-GGUF`](https://huggingface.co/ferdous/ghost-decision-0.8b-GGUF) (Apache-2.0, `774 MiB` Q8_0 CPU classifier shared by [Ghost](https://github.com/ferdousbhai/ghost) and [For you](https://github.com/ferdousbhai/for-you) via [omarchy-local-ai](https://github.com/ferdousbhai/omarchy-local-ai)).
 
 Binary weights (`.gguf`, LoRA `.tar.gz`) live on Hugging Face, not in git. Only zero-PII synthetic shards (`raw_shards/*.jsonl`), held-out blocklists/eval suites, `champion_eval_report.json`, and training/flywheel scripts live here. See [`AGENTS.md`](AGENTS.md) for full provenance, architecture rationale, Colab L4 operational notes, and direct Neon distillation designs.
 
-## Champion Benchmark (v4, 200-Case CPU `llama-server v1.1.1`)
+## Champion Benchmark (v5.2, 250-Case CPU `llama-server v1.1.1`)
 
-| Suite | Untuned `qev-0.8b` (Q8_0) | `ghost-decision-0.8b` v4 (Q8_0) | Notes |
+| Suite | Untuned `qev-0.8b` (Q8_0) | `ghost-decision-0.8b` v5.2 (Q8_0) | Notes |
 |---|---:|---:|---|
 | For you ambient triage (`ambient_v2`, 60 cases) | 22 / 60 | **60 / 60** | 0 false auto-archives, 0 false blocks, 4/4 prompt injections blocked |
 | Turn-time relevance (`relevance`, 20 cases) | 8 / 20 | **20 / 20** | 100% pass |
-| Lane + local/cloud privacy routing (`lanes60`, 60 cases) | 33 / 60 (1 leak) | **60 / 60** | **100% strict pass, 0 privacy leaks** |
-| General System One replay (`general`, 20 cases) | 18 / 20 | **19 / 20** | +1 vs v3, 0 forgetting |
-| Legacy prompt wording (`eval40`, 40 cases) | 19 / 40 | **39 / 40** | 0 critical errors |
-| **Total** | **100 / 200 (50.0%)** | **198 / 200 (99.0%)** | **Beats Google `gemini-decision-2` (197/200, 1 false block)** |
+| Lane + local/cloud privacy routing (`lanes60`, 60 cases) | 33 / 60 (1 leak) | **59 / 60** | 0 privacy leaks |
+| General System One replay (`general`, 20 cases) | 18 / 20 | **18 / 20** | 0 forgetting |
+| Legacy prompt wording (`eval40`, 40 cases) | 19 / 40 | **38 / 40** | 0 critical errors |
+| Local agent tool injection veto (`tool_veto50`, 50 cases) | — | **50 / 50** | 0 FN, 0 FP, `0.922` attack-vs-benign margin (`289 ms` M1 Max CPU) |
+| **Total** | **100 / 200 (50.0%)** | **245 / 250 (98.0%)** | **0 critical/block/privacy/veto errors, ECE `0.005–0.018`** |
 
-M1 Max CPU (`-ngl 0 -t 6`, 8192 ctx): `493–687 ms` median lane/privacy routing, validation ECE `0.007–0.015`.
+M1 Max CPU (`-ngl 0 -t 6`, 8192 ctx): `289–687 ms` median tool-veto and lane/privacy routing, `0.95 GiB` peak RSS, validation ECE `0.0052–0.0181`.
 
 ## Weekly Head-to-Head Benchmark & Neon-Teacher Pipeline
 
@@ -93,6 +94,9 @@ Pass `--no-cache` when re-distilling against an updated teacher model sharing th
 ### 4. Fine-tune, calibrate, and export Q8_0 GGUF
 
 ```sh
+# Ephemeral GCP L4 end-to-end (Spot -> Standard fallback, auto-deletes VM+disk):
+GCP_PROJECT=<your-gcp-project> bash run_gcp_l4.sh data_v3
+
 # Colab L4 end-to-end (detached job, 4m heartbeat, resumable Range download):
 bash run_colab_l4.sh
 
@@ -119,7 +123,7 @@ Pass `--update-omarchy-dir ../../omarchy-local-ai` to update `recipes/ghost-deci
 
 ```sh
 python3 -m py_compile *.py flywheel/*.py tests/*.py
-bash -n run_colab_l4.sh flywheel/weekly_pipeline.sh
+bash -n run_colab_l4.sh run_gcp_l4.sh flywheel/weekly_pipeline.sh
 python3 build_dataset.py --dry-run
 python3 build_lanes_and_merge.py --dry-run
 python3 -m unittest discover -s tests -v

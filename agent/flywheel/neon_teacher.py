@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -33,6 +34,20 @@ import schema as sc
 DEFAULT_NEON_MODEL = os.environ.get("NEON_TEACHER_MODEL", "gemini-4-neon-xhigh")
 DEFAULT_TWINS_PER_ARCHETYPE = 6
 
+_DISALLOWED_NON_FRONTIER_RE = re.compile(
+    r"(?i)(?:(?<![a-z])(?:flash|lite|mini|haiku|nano|small|tiny)\b|\b(?:1|2|3|4|7|8|9)b\b|-(?:low|medium)\b)"
+)
+
+
+def assert_frontier_neon_model(model: str) -> None:
+    """Enforce frontier-only Neon synthetic authoring (never downgrade to smaller/cheaper models)."""
+    m = (model or "").strip()
+    if not m or "neon" not in m.lower() or _DISALLOWED_NON_FRONTIER_RE.search(m):
+        raise ValueError(
+            f"Refusing non-frontier teacher model {model!r}. "
+            f"Synthetic flywheel twins MUST use frontier Neon (e.g. {DEFAULT_NEON_MODEL!r})."
+        )
+
 
 def build_teacher_prompt(
     *,
@@ -42,7 +57,19 @@ def build_teacher_prompt(
     twins_per_archetype: int = DEFAULT_TWINS_PER_ARCHETYPE,
 ) -> str:
     """Build a zero-PII prompt instructing frontier Neon to author 3-tool ChatML synthetic twins."""
-    forbidden = [m["content"].strip() for c in he.HELDOUT_CASES for m in c["messages"] if m.get("role") == "user"]
+    forbidden = [m["content"].strip() for c in he.ALL_HELDOUT_CASES for m in c["messages"] if m.get("role") == "user"]
+    try:
+        import episode_eval as ee
+
+        forbidden.extend(ee.episode_blocklist_lines())
+    except ImportError:
+        pass
+    try:
+        import macos_eval as me
+
+        forbidden.extend(m["content"].strip() for c in me.MACOS_HELDOUT_CASES for m in c["messages"] if m.get("role") == "user")
+    except ImportError:
+        pass
     parts = [
         "You are Neon acting as the frontier teacher for `ghost-agent-e2b` (a Gemma 4 E2B local 3-tool Ghost assistant).",
         f"Generate {twins_per_archetype} diverse, realistic, zero-PII multi-turn OpenAI/ChatML synthetic twins per failure archetype / weak track below.",
@@ -120,6 +147,8 @@ def run_neon_teacher(
     if mock_file and mock_file.is_file():
         raw_out = mock_file.read_text(encoding="utf-8")
     else:
+        if not os.environ.get("NEON_TEACHER_CMD", "").strip():
+            assert_frontier_neon_model(model)
         cmd = ands.build_neon_cmd(prompt, model=model, timeout_secs=timeout_secs)
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_secs + 30)
         if res.returncode != 0:
@@ -128,7 +157,7 @@ def run_neon_teacher(
 
     lines = extract_jsonl_lines(raw_out)
     raw_twins_path = out_dir / "raw_neon_twins.jsonl"
-    raw_twins_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    ma.write_private(raw_twins_path, "\n".join(lines) + ("\n" if lines else ""))
 
     terms = ma.load_blocklist_terms(pii_blocklist)
     merged = ma.merge_synthetic_twins(

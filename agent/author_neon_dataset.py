@@ -270,6 +270,12 @@ def build_batch_prompt(track: str, batch_idx: int, batch_size: int, existing_ids
         forbidden.extend(ee.episode_blocklist_lines())
     except ImportError:
         pass
+    try:
+        import macos_eval as me
+
+        forbidden.extend(m["content"].strip() for c in me.MACOS_HELDOUT_CASES for m in c["messages"] if m.get("role") == "user")
+    except ImportError:
+        pass
     return "\n".join(
         [
             f"You are Neon acting as the frontier teacher for `ghost-agent` (a 2B-4B local Ghost assistant for ordinary computers).",

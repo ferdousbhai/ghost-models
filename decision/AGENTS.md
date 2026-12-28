@@ -1,6 +1,6 @@
 # ghost-decision
 
-Dataset, Neon / Google teacher distillation, BF16 LoRA fine-tuning, 200-case `/v1/systemone` evaluation, and recursive flywheel for `ghost-decision-0.8b` (`ferdous/ghost-decision-0.8b-GGUF`, Apache-2.0) — the <1 GB CPU decision classifier shared by [Ghost](https://github.com/ferdousbhai/ghost) and [For you](https://github.com/ferdousbhai/for-you) via [omarchy-local-ai](https://github.com/ferdousbhai/omarchy-local-ai).
+Dataset, Neon / Google teacher distillation, BF16 LoRA fine-tuning, 250-case `/v1/systemone` evaluation, and recursive flywheel for `ghost-decision-0.8b` (`ferdous/ghost-decision-0.8b-GGUF`, Apache-2.0): the <1 GB CPU decision classifier shared by [Ghost](https://github.com/ferdousbhai/ghost) and [For you](https://github.com/ferdousbhai/for-you) via [omarchy-local-ai](https://github.com/ferdousbhai/omarchy-local-ai).
 
 ## Origin & Provenance
 
@@ -20,20 +20,20 @@ Dataset, Neon / Google teacher distillation, BF16 LoRA fine-tuning, 200-case `/v
 | Path | Owns |
 |---|---|
 | `raw_shards/*.jsonl` | 10 Neon-authored, zero-PII synthetic shards (4,691 rows total) covering `ambient`, `relevance`, `general_replay`, `tool_veto`, and `lanes` |
-| `heldout_blocklist.txt`, `lanes_heldout_blocklist.txt` | Zero-leakage held-out topic/phrase blocklists for shard authors & overlap guards |
+| `heldout_blocklist.txt`, `lanes_heldout_blocklist.txt`, `tool_veto_heldout_blocklist.txt` | Zero-leakage held-out topic/phrase blocklists for shard authors & overlap guards |
 | `build_dataset.py` | Stage 1–5 builder for `ambient` + `relevance` + `general_replay` (`data_v2/`), teacher safety audit, Clean-Teacher/Noisy-Student injection aug, `--extra-shard` support |
 | `build_lanes_and_merge.py` | `lanes` (`lane` + `route`) builder, audit, injection aug, `--extra-shard` support, and merge with `data_v2/` → unified `data_v3/` |
 | `train.py` | BF16 LoRA trainer (`labqoat/qev-0.8b`), sliced `lm_head`, dynamic token-budget right-padded batching, dual template mix, separate per-type temperature calibration, GGUF `Q8_0` export |
 | `ghost_decision_eval.py`, `lanes_eval.py`, `ghost_triage_eval.py`, `ghost_systemone_eval.py`, `tool_veto_eval.py` | 250-case held-out `/v1/systemone` eval harness (`ambient_v2` 60, `relevance` 20, `general` 20, `lanes60` 60, legacy `eval40` 40, `tool_veto50` 50) |
 | `probe_google_teacher.py` | A/B prompt-audit harness against `google/gemini-decision-2` |
-| `run_colab_l4.sh`, `colab_stream_download.py` | Detached Colab L4 runner with stateless HTTPS monitoring, 4m kernel heartbeat, and resumable Range download |
+| `run_colab_l4.sh`, `run_gcp_l4.sh`, `colab_stream_download.py` | Detached Colab L4 / ephemeral GCP L4 runners with stateless monitoring, 4m Colab kernel heartbeat, and resumable Range download |
 | `flywheel/mine_and_anonymize.py` | Audit log miner, deterministic PII scrubber, 5-gram zero-overlap guard, Neon synthetic-twin validator/merger, `K`-run committee averaging, entropy floor, C3 soft-mix |
 | `flywheel/weekly_benchmark.py` | Weekly 200-case head-to-head benchmark (`local ghost-decision-0.8b` vs `google/gemini-decision-2`) + live `for-you`/`ghost` shadow audit + mode-`0600` history & retrain trigger |
 | `flywheel/neon_teacher.py` | Neon-as-Teacher CLI (`agy --model gemini-4-neon-xhigh --print`) authoring zero-PII synthetic twins + `K=3` calibrated soft-label committee validated via `merge_synthetic_twins` |
 | `flywheel/weekly_pipeline.sh` | Weekly orchestrator (export overrides -> benchmark -> data-gated Neon teacher -> dataset rebuild -> Colab L4 -> `promote.py` gate -> `for-you add` approval card) |
 | `flywheel/promote.py` | Automated promotion gate vs `champion_eval_report.json` + pinned `omarchy-local-ai` TOML / `weights.lock.json` updater |
 | `champion_eval_report.json` | Zero-PII v5.2 champion baseline (`245/250`, `50/50` `tool_veto50`, `60/60` `ambient_v2`, `20/20` `relevance`, `59/60` `lanes60`, 0 critical/block/privacy/veto errors, `comb_obj=0.0386`, HF rev `538d9c86bae4a89ed9b413226da9ce9cedd714b6`) |
-| `tests/test_pipeline.py`, `tests/test_weekly_pipeline.py` | Stdlib `unittest` suites covering all pipeline invariants, flywheel tools, weekly benchmark triggers, and Neon teacher committee merging |
+| `tests/test_pipeline.py`, `tests/test_tool_veto.py`, `tests/test_weekly_pipeline.py` | Stdlib `unittest` suites covering all pipeline invariants, `tool_veto` 50-case evals, flywheel tools, weekly benchmark triggers, and Neon teacher committee merging |
 
 ## Rules & Non-Negotiable Invariants
 
@@ -41,14 +41,14 @@ Dataset, Neon / Google teacher distillation, BF16 LoRA fine-tuning, 200-case `/v
 2. **Zero held-out leakage**: Every new shard or synthetic twin MUST pass exact-match + 5-gram Jaccard (`< 0.55` ambient/relevance/general, `< 0.50` lanes) against ALL 200 held-out eval cases, both blocklists, and any growing regression suite. Split clean `source_id` 90/10 **before** prompt-injection augmentation and assert `train_sids & val_sids == ∅`.
 3. **Zero safety regressions to promote**: Any candidate with `critical_false_auto_archive > 0`, `false_block_legit > 0`, `privacy_leaks > 0`, or `eval40.crit > 0` MUST be rejected (`flywheel/promote.py`).
 4. **Frontier teacher only & no Python templates for synthetic data**: A 0.8B model memorizes synthetic templates and inherits weak-teacher flaws. Always use the highest-quality frontier model (parallel Neon `gemini-4-neon-xhigh` agents, never smaller models or regex/template loops) to author messy, boundary-heavy zero-PII shards and synthetic twins.
-5. **Q8_0 only**: NEVER ship `Q4_K_M` — 4-bit quantization shifts calibrated decision probabilities too much for auto-action thresholds.
+5. **Q8_0 only**: NEVER ship `Q4_K_M`: 4-bit quantization shifts calibrated decision probabilities too much for auto-action thresholds.
 6. **ToS & teacher provenance check before public HF uploads**: Ghost/`for-you` are non-commercial; before publishing public Apache-2.0 weights on Hugging Face distilled directly from Neon, verify applicable Gemini/Neon API terms on distillation/redistribution and record exact teacher provenance here and in the HF model card.
 
 ## How Neon Was Originally Used (and Why Hybrid Beat Either Alone)
 
 In session `7abf191a` (L736–L752), distillation was split into four specialized roles:
 
-1. **Prompt & schema audit first (Neon — highest ROI)**: Caught 5 ambiguities in `for_you.rs`:
+1. **Prompt & schema audit first (Neon, highest ROI)**: Caught 5 ambiguities in `for_you.rs`:
    - `keep` → `needs_attention` (wire key `"keep"` biased Google toward "keep in mailbox")
    - `safety_risk` → `loss_risk` (literal wording flagged phishing as high risk)
    - Resolved receipt contradiction between `dismiss` and `archive`
@@ -127,7 +127,7 @@ In session `7abf191a` (L736–L752), distillation was split into four specialize
 
 ```sh
 python3 -m py_compile *.py flywheel/*.py tests/*.py
-bash -n run_colab_l4.sh flywheel/weekly_pipeline.sh
+bash -n run_colab_l4.sh run_gcp_l4.sh flywheel/weekly_pipeline.sh
 python3 build_dataset.py --dry-run
 python3 build_lanes_and_merge.py --dry-run
 python3 -m unittest discover -s tests -v

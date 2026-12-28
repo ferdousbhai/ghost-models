@@ -31,6 +31,20 @@ DEFAULT_NEON_MODEL = os.environ.get("NEON_TEACHER_MODEL", "gemini-4-neon-xhigh")
 DEFAULT_COMMITTEE = 3
 DEFAULT_TWINS_PER_ARCHETYPE = 6
 
+_DISALLOWED_NON_FRONTIER_RE = re.compile(
+    r"(?i)(?:(?<![a-z])(?:flash|lite|mini|haiku|nano|small|tiny)\b|\b(?:1|2|3|4|7|8|9)b\b|-(?:low|medium)\b)"
+)
+
+
+def assert_frontier_neon_model(model: str) -> None:
+    """Enforce frontier-only Neon synthetic authoring (never downgrade to smaller/cheaper models)."""
+    m = (model or "").strip()
+    if not m or "neon" not in m.lower() or _DISALLOWED_NON_FRONTIER_RE.search(m):
+        raise ValueError(
+            f"Refusing non-frontier teacher model {model!r}. "
+            f"Synthetic flywheel twins MUST use frontier Neon (e.g. {DEFAULT_NEON_MODEL!r})."
+        )
+
 
 def build_neon_cmd(prompt: str, model: str = DEFAULT_NEON_MODEL, timeout_secs: int = 300) -> list[str]:
     custom = os.environ.get("NEON_TEACHER_CMD", "").strip()
@@ -39,6 +53,7 @@ def build_neon_cmd(prompt: str, model: str = DEFAULT_NEON_MODEL, timeout_secs: i
         if any("{prompt}" in tok for tok in argv):
             return [tok.replace("{prompt}", prompt) for tok in argv]
         return argv + [prompt]
+    assert_frontier_neon_model(model)
     return [
         "agy",
         "--model",
@@ -110,7 +125,7 @@ def build_authoring_prompt(
         except (OSError, json.JSONDecodeError):
             pass
 
-    for bl_name in ("heldout_blocklist.txt", "lanes_heldout_blocklist.txt"):
+    for bl_name in ("heldout_blocklist.txt", "lanes_heldout_blocklist.txt", "tool_veto_heldout_blocklist.txt"):
         bl_path = REPO_ROOT / bl_name
         if bl_path.is_file():
             raw_lines = [ln.strip() for ln in bl_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip() and not ln.startswith("#")]
@@ -204,9 +219,12 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(args.out_dir, 0o700)
+    except OSError:
+        pass
     raw_dir = args.out_dir / "neon_raw"
     merged_dir = args.out_dir / "merged"
-    raw_dir.mkdir(parents=True, exist_ok=True)
 
     author_prompt = build_authoring_prompt(
         args.archetypes,
@@ -214,7 +232,7 @@ def main(argv: list[str] | None = None) -> int:
         args.benchmark,
         twins_per_archetype=args.twins_per_archetype,
     )
-    (raw_dir / "author_prompt.txt").write_text(author_prompt, encoding="utf-8")
+    ma.write_private(raw_dir / "author_prompt.txt", author_prompt)
 
     author_out = invoke_neon(author_prompt, model=args.model, timeout_secs=args.timeout, mock_file=args.mock_author_response)
     authored_rows = [
@@ -228,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     twins_file = raw_dir / "authored_twins.jsonl"
-    twins_file.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in authored_rows) + "\n", encoding="utf-8")
+    ma.write_private(twins_file, "\n".join(json.dumps(r, ensure_ascii=False) for r in authored_rows) + "\n")
 
     by_id = {str(r["id"]): r for r in authored_rows}
     committee_files: list[Path] = []
@@ -239,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
         c0 = raw_dir / "committee_0.jsonl"
         c0_rows = [r for r in authored_rows if isinstance(r.get("targets"), dict)]
         if c0_rows:
-            c0.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in c0_rows) + "\n", encoding="utf-8")
+            ma.write_private(c0, "\n".join(json.dumps(r, ensure_ascii=False) for r in c0_rows) + "\n")
             committee_files.append(c0)
         for idx in range(1, args.committee):
             mock_c = args.mock_committee_response[idx - 1] if (idx - 1) < len(args.mock_committee_response) else None
@@ -253,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
                     full_row["targets"] = r["targets"]
                     scored.append(full_row)
             cpath = raw_dir / f"committee_{idx}.jsonl"
-            cpath.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in scored) + ("\n" if scored else ""), encoding="utf-8")
+            ma.write_private(cpath, "\n".join(json.dumps(r, ensure_ascii=False) for r in scored) + ("\n" if scored else ""))
             if scored:
                 committee_files.append(cpath)
 

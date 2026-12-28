@@ -73,6 +73,26 @@ class TestGhostAgentSchemaAndPipeline(unittest.TestCase):
         self.assertIn("pii_home_path_leak", issues)
         self.assertIn("non_example_email_domain", issues)
 
+        # Unexpanded scrubber placeholders, tilde-suffixed /home/ paths, Windows home paths, and modern tokens must fail
+        bad_placeholder = json.loads(json.dumps(good))
+        bad_placeholder["messages"][0]["content"] = "Open <HOME_PATH> with <SECRET> and <REDACTED> plus hf_abcdefghijklmnopqrstuvwx"
+        ph_issues = sc.validate_chatml_row(bad_placeholder)
+        self.assertIn("unexpanded_redaction_placeholder", ph_issues)
+        self.assertIn("pii_secret_token_leak", ph_issues)
+
+        bad_odd_home = json.loads(json.dumps(good))
+        bad_odd_home["messages"][0]["content"] = "Found /home/user_omitted_wait_no_~/code/app.toml"
+        self.assertIn("pii_home_path_leak", sc.validate_chatml_row(bad_odd_home))
+
+        bad_win_home = json.loads(json.dumps(good))
+        bad_win_home["messages"][0]["content"] = r"Check C:\Users\alice\notes.txt"
+        self.assertIn("pii_home_path_leak", sc.validate_chatml_row(bad_win_home))
+
+        # CLI help placeholders like `<NAME>` and relative `~/Documents/home/` must remain valid
+        ok_help = json.loads(json.dumps(good))
+        ok_help["messages"][2]["content"] = "Usage: icloud calendar add --calendar <NAME> (in ~/Documents/home/)"
+        self.assertEqual(sc.validate_chatml_row(ok_help), [])
+
         bad_tool = json.loads(json.dumps(good))
         bad_tool["messages"][1]["tool_calls"][0]["function"]["name"] = "send_email_directly"
         self.assertTrue(any("unknown_tool" in x for x in sc.validate_chatml_row(bad_tool)))

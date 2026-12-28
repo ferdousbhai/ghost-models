@@ -5,6 +5,7 @@
 # Usage:
 #   flywheel/weekly_pipeline.sh [--model all|decision|agent] [--auto|--benchmark-only|--force-train] [--dry-run] [--start-if-stopped] [--backend colab|gcp]
 set -euo pipefail
+umask 077
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET="all"
@@ -18,7 +19,14 @@ while (($# > 0)); do
     --auto|--benchmark-only|--force-train) MODE="$1"; shift ;;
     --dry-run) DRY_RUN=(--dry-run); shift ;;
     --start-if-stopped) AGENT_EXTRA+=(--start-if-stopped); shift ;;
-    --backend) AGENT_EXTRA+=(--backend "${2:?missing backend}"); shift 2 ;;
+    --backend)
+      BACKEND_VAL="${2:?missing backend (colab|gcp)}"
+      case "$BACKEND_VAL" in
+        colab|gcp) AGENT_EXTRA+=(--backend "$BACKEND_VAL") ;;
+        *) echo "Unknown --backend value: $BACKEND_VAL (expected colab|gcp)" >&2; exit 2 ;;
+      esac
+      shift 2
+      ;;
     -h|--help)
       sed -n '2,7p' "$0"
       exit 0

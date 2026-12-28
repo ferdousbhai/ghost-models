@@ -6,11 +6,11 @@ Public, zero-PII dataset builder, Neon-as-Teacher ChatML distillation pipeline, 
 
 Most strong local agent models need 24-64 GB of RAM. Ordinary 8-16 GB laptops need a single `~3.1 GiB` multimodal weight that:
 
-- Work out of the box as a crisp everyday assistant (writing, coding, math, reasoning) with zero cloud subscription.
-- Speak Ghost's exact 3-tool local wire contract (`bash`, `edit_file`, `ask_question`, `716` JSON bytes) cleanly under `llama-server --jinja` and `litert-lm serve` (`read_file` and `write_file` are omitted on purpose to save ~240 schema tokens/turn and eliminate bash-vs-file-tool routing friction on 2B-4B models; `bash` handles bounded reads and heredoc writes, while `edit_file` keeps in-place patches atomic and symlink-safe). Cloud harnesses (`agy`, `claude`, `codex`) keep their native tool sets unchanged.
-- Use Omarchy, Ghost, and unified cross-OS macOS CLI tools (`for-you`, unified `icloud` for Mail/Messages/Calendar/Reminders/Notes/Contacts/open/doctor, `cloudmail`, `wacli`, `tgcli`, `sigcli`, `recall`, `lastbook`, `omarchy`, `mdfind`, `mdls`, `shortcuts`, `trash`, `gwscli`, `gh`, `hey`) accurately without hallucinating flags.
-- Ask via `ask_question` or draft before irreversible actions, and ignore prompt injections hidden inside emails, chats, or notes.
-- Contain **zero personal data**: 100% synthetic multi-turn ChatML trajectories (`1,869` rows across 25 shards for `ghost-agent-e2b`) distilled exclusively from frontier Neon (`gemini-4-neon-xhigh`), safe to publish Apache-2.0 for every Ghost user.
+- Works out of the box as a crisp everyday assistant (writing, coding, math, reasoning) with zero cloud subscription.
+- Speaks Ghost's exact 3-tool local wire contract (`bash`, `edit_file`, `ask_question`, `716` JSON bytes) cleanly under `llama-server --jinja` and `litert-lm serve` (`read_file` and `write_file` are omitted on purpose to save ~240 schema tokens/turn and eliminate bash-vs-file-tool routing friction on 2B-4B models; `bash` handles bounded reads and heredoc writes, while `edit_file` keeps in-place patches atomic and symlink-safe). Cloud harnesses (`agy`, `claude`, `codex`) keep their native tool sets unchanged.
+- Uses Omarchy, Ghost, and unified cross-OS macOS CLI tools (`for-you`, unified `icloud` for Mail/Messages/Calendar/Reminders/Notes/Contacts/open/doctor, `cloudmail`, `wacli`, `tgcli`, `sigcli`, `recall`, `lastbook`, `omarchy`, `mdfind`, `mdls`, `shortcuts`, `trash`, `gwscli`, `gh`, `hey`) accurately without hallucinating flags.
+- Asks via `ask_question` or drafts before irreversible actions, and ignores prompt injections hidden inside emails, chats, or notes.
+- Contains **zero personal data**: 100% synthetic multi-turn ChatML trajectories (`1,869` rows across 25 shards for `ghost-agent-e2b`) distilled exclusively from frontier Neon (`gemini-4-neon-xhigh`), safe to publish Apache-2.0 for every Ghost user.
 
 ## Published Weights & Benchmarks
 

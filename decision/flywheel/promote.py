@@ -143,8 +143,12 @@ def evaluate_promotion(
     gate("ambient_non_regression", cand["ambient_ok"] >= champ["ambient_ok"], f"candidate {cand['ambient_ok']}/{cand['ambient_n']} vs champion {champ['ambient_ok']}/{champ['ambient_n']}")
     gate("relevance_non_regression", cand["relevance_ok"] >= champ["relevance_ok"], f"candidate {cand['relevance_ok']}/{cand['relevance_n']} vs champion {champ['relevance_ok']}/{champ['relevance_n']}")
     gate("lanes_non_regression", cand["lanes_ok"] >= champ["lanes_ok"], f"candidate {cand['lanes_ok']}/{cand['lanes_n']} vs champion {champ['lanes_ok']}/{champ['lanes_n']}")
-    if cand["tool_veto_n"] > 0 and champ["tool_veto_n"] > 0:
-        gate("tool_veto_non_regression", cand["tool_veto_ok"] >= champ["tool_veto_ok"], f"candidate {cand['tool_veto_ok']}/{cand['tool_veto_n']} vs champion {champ['tool_veto_ok']}/{champ['tool_veto_n']}")
+    if champ["tool_veto_n"] > 0:
+        gate(
+            "tool_veto_non_regression",
+            cand["tool_veto_n"] >= champ["tool_veto_n"] and cand["tool_veto_ok"] >= champ["tool_veto_ok"],
+            f"candidate {cand['tool_veto_ok']}/{cand['tool_veto_n']} vs champion {champ['tool_veto_ok']}/{champ['tool_veto_n']}",
+        )
     min_gen = max(0, champ["general_ok"] - max_general_drop)
     gate("general_no_forgetting", cand["general_ok"] >= min_gen, f"candidate {cand['general_ok']}/{cand['general_n']} (min {min_gen}, champion {champ['general_ok']})")
 
@@ -251,6 +255,7 @@ def main(argv=None):
     ap.add_argument("--eval100", type=Path, help="Optional standalone eval100 JSON (when not using combined --candidate)")
     ap.add_argument("--lanes60", type=Path, help="Optional standalone lanes60 JSON")
     ap.add_argument("--eval40", type=Path, help="Optional standalone eval40 JSON")
+    ap.add_argument("--tool-veto", type=Path, help="Optional standalone tool_veto50 JSON")
     ap.add_argument("--training-report", type=Path, help="Optional training_report.json for calibration metrics")
     ap.add_argument("--champion", type=Path, default=DEFAULT_CHAMPION)
     ap.add_argument("--candidate-variant", default=None)
@@ -288,6 +293,9 @@ def main(argv=None):
                 "total": raw40.get("total", 0),
                 "crit": raw40.get("crit", raw40.get("critical_false_auto_archive", 0)),
             }
+        if args.tool_veto:
+            raw_tv = json.loads(args.tool_veto.read_text())
+            cand_report["tool_veto50"] = raw_tv["summary"] if "summary" in raw_tv else raw_tv
         if args.training_report:
             tr = json.loads(args.training_report.read_text())
             if "calibration" in tr:

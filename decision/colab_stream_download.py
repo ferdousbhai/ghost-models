@@ -2,6 +2,7 @@
 """Resumable streaming binary downloader from a Colab session via Jupyter /files/ endpoint
 (ADC auth refresh + HTTP Range resume on IncompleteRead / proxy resets)."""
 import hashlib
+import re
 import sys
 import time
 from pathlib import Path
@@ -57,9 +58,10 @@ for attempt in range(1, 9):
             break
         print(f"[resume attempt {attempt}] got {downloaded}/{expected_total} bytes, resuming...", flush=True)
     except Exception as e:
-        print(f"[download retry {attempt}/8 at {downloaded/(1024*1024):.1f} MiB] {e}", flush=True)
+        msg = re.sub(r"colab-runtime-proxy-token=[^&\s'\"]+", "colab-runtime-proxy-token=REDACTED", str(e))
+        print(f"[download retry {attempt}/8 at {downloaded/(1024*1024):.1f} MiB] {msg}", flush=True)
         if attempt == 8:
-            raise
+            raise RuntimeError(msg) from None
         time.sleep(min(15, 2 * attempt))
 
 part_path.replace(local_path)

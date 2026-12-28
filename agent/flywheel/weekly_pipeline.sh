@@ -12,6 +12,7 @@
 # - NEVER uploads to Hugging Face or swaps live weights without explicit human approval:
 #   surfaces a summary card in `for-you add` behind one human "go" gate.
 set -euo pipefail
+umask 077
 
 AGENT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODE="auto"
@@ -35,11 +36,17 @@ while (($# > 0)); do
   esac
 done
 
-STATE_ROOT="${XDG_STATE_HOME:-$HOME/.local/state}/ghost-models/agent"
+case "$BACKEND" in
+  colab|gcp) ;;
+  *) echo "Unknown --backend value: $BACKEND (expected colab|gcp)" >&2; exit 2 ;;
+esac
+
+STATE_PARENT="${XDG_STATE_HOME:-$HOME/.local/state}/ghost-models"
+STATE_ROOT="$STATE_PARENT/agent"
 RUN_DATE="$(date -u +%Y-%m-%d)"
 RUN_DIR="$STATE_ROOT/runs/$RUN_DATE"
 mkdir -p "$STATE_ROOT" "$RUN_DIR"
-chmod 700 "$STATE_ROOT" "$RUN_DIR"
+chmod 700 "$STATE_PARENT" "$STATE_ROOT" "$STATE_ROOT/runs" "$RUN_DIR"
 
 post_for_you() {
   local title="$1"
@@ -128,7 +135,7 @@ NEON_ARGS=(
 python3 flywheel/neon_teacher.py "${NEON_ARGS[@]}"
 
 TWINS_SHARD="$NEON_DIR/merged/train_twins.jsonl"
-if [[ -f "$NEON_DIR/merged/regression_twins.jsonl" ]]; then
+if [[ -s "$NEON_DIR/merged/regression_twins.jsonl" ]]; then
   cp "$NEON_DIR/merged/regression_twins.jsonl" "$STATE_ROOT/regression_twins.jsonl"
   chmod 600 "$STATE_ROOT/regression_twins.jsonl"
 fi

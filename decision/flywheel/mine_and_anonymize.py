@@ -35,16 +35,18 @@ import lanes_eval as le
 SECRET_PATTERNS = [
     re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b"),
     re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[0-9A-Za-z]{20,}\b"),
-    re.compile(r"\bsk-(?:proj-)?[0-9A-Za-z_-]{16,}\b"),
-    re.compile(r"\bxox[bp]-[0-9A-Za-z-]{16,}\b"),
+    re.compile(r"\bsk-(?:proj-|ant-)?[0-9A-Za-z_-]{16,}\b"),
+    re.compile(r"\bxox[bpars]-[0-9A-Za-z-]{10,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bhf_[0-9A-Za-z]{20,}\b"),
     re.compile(r"(?i)\bBearer\s+[0-9A-Za-z._~+/=-]{16,}"),
+    re.compile(r"-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----"),
 ]
 HOME_PATH_RE = re.compile(r"(?:/(?:home|Users)/[A-Za-z0-9._-]+(?:/[^\s\"'<>|]+)?|[A-Za-z]:\\Users\\[^\s\"'<>|]+)")
 SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 ACCOUNT_RE = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{3})[\s.-]\d{3}[\s.-]\d{4}(?!\w)")
+PHONE_RE = re.compile(r"(?<!\w)(?:\+\d{7,15}|(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{3})[\s.-]\d{3}[\s.-]\d{4})(?!\w)")
 IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
 URL_SECRET_RE = re.compile(r"(?i)([?&](?:token|key|api_key|secret|sig|auth|password|code)=)[^&\s\"']+")
 OTP_RE = re.compile(r"(?i)\b((?:code|otp|pin|passcode|verification)\s*(?:is|:|#)?\s*)(\d{4,8})\b")
@@ -139,6 +141,20 @@ def load_blocklist_terms(path) -> list:
     return [line.strip() for line in p.read_text().splitlines() if line.strip() and not line.strip().startswith("#")]
 
 
+def write_private(path: Path, text: str) -> None:
+    """Atomically write a mode-0600 file inside a mode-0700 parent directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+
+
 # ---------------------------------------------------------------------------
 # 2. Combined 5-gram zero-overlap guard (all 200 held-out cases + blocklists + regression)
 # ---------------------------------------------------------------------------
@@ -147,7 +163,7 @@ class CombinedHeldoutIndex:
         self.v1_idx = bd.build_heldout_index()
         self.lanes_idx = bl.build_lanes_heldout_index()
         self.blocklist_ngrams = []
-        for fn in ("heldout_blocklist.txt", "lanes_heldout_blocklist.txt"):
+        for fn in ("heldout_blocklist.txt", "lanes_heldout_blocklist.txt", "tool_veto_heldout_blocklist.txt"):
             p = ROOT / fn
             if p.exists():
                 for lineno, line in enumerate(p.read_text().splitlines(), 1):
@@ -426,7 +442,6 @@ def mine_audit_logs(input_paths, out_dir: Path, include_uncertain: bool = False,
             clusters[cluster_key].append(example)
             stats["kept"] += 1
 
-    out_dir.mkdir(parents=True, exist_ok=True)
     archetypes_payload = {
         "stats": dict(stats),
         "archetypes": [
@@ -435,8 +450,7 @@ def mine_audit_logs(input_paths, out_dir: Path, include_uncertain: bool = False,
         ],
     }
     arch_path = out_dir / "anonymized_archetypes.json"
-    arch_path.write_text(json.dumps(archetypes_payload, indent=2, ensure_ascii=False) + "\n")
-    os.chmod(arch_path, 0o600)
+    write_private(arch_path, json.dumps(archetypes_payload, indent=2, ensure_ascii=False) + "\n")
 
     lines = [
         "# Neon Synthetic-Twin Authoring Brief",
@@ -462,8 +476,7 @@ def mine_audit_logs(input_paths, out_dir: Path, include_uncertain: bool = False,
         lines.append("")
 
     prompt_path = out_dir / "neon_authoring_prompt.md"
-    prompt_path.write_text("\n".join(lines).rstrip() + "\n")
-    os.chmod(prompt_path, 0o600)
+    write_private(prompt_path, "\n".join(lines).rstrip() + "\n")
     return archetypes_payload, arch_path, prompt_path
 
 
@@ -516,7 +529,27 @@ def merge_synthetic_twins(
     for cp in committee_paths:
         ingest_file(cp, from_committee=True)
 
+    existing_reg_rows = []
     seen_hashes = set()
+    for raw_p in existing_regression_paths:
+        p = Path(raw_p)
+        if not p.is_file():
+            continue
+        for line in p.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            task = row.get("task", "ambient")
+            canon_text = bd.norm_text(CombinedHeldoutIndex._row_text(row))
+            h = hashlib.sha256(f"{task}:{canon_text}".encode()).hexdigest()
+            if h not in seen_hashes:
+                seen_hashes.add(h)
+                existing_reg_rows.append(row)
+
     accepted = []
     for key in order:
         runs = grouped[key]
@@ -582,21 +615,22 @@ def merge_synthetic_twins(
         reg_twins.extend(items[:n_reg])
         train_twins.extend(items[n_reg:])
 
-    out_dir.mkdir(parents=True, exist_ok=True)
+    all_reg = existing_reg_rows + reg_twins
     train_path = out_dir / "train_twins.jsonl"
     reg_path = out_dir / "regression_twins.jsonl"
-    train_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in train_twins) + ("\n" if train_twins else ""))
-    reg_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in reg_twins) + ("\n" if reg_twins else ""))
+    write_private(train_path, "\n".join(json.dumps(r, ensure_ascii=False) for r in train_twins) + ("\n" if train_twins else ""))
+    write_private(reg_path, "\n".join(json.dumps(r, ensure_ascii=False) for r in all_reg) + ("\n" if all_reg else ""))
 
     summary = {
         "accepted": len(accepted),
         "train_twins": len(train_twins),
         "regression_twins": len(reg_twins),
+        "total_regression_twins": len(all_reg),
         "dropped": dict(dropped),
         "train_path": str(train_path),
         "regression_path": str(reg_path),
     }
-    (out_dir / "merge_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    write_private(out_dir / "merge_summary.json", json.dumps(summary, indent=2) + "\n")
     return summary
 
 
