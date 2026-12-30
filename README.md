@@ -1,6 +1,6 @@
 # ghost-models
 
-Single training, evaluation, and continuous learning repository for the local Apache-2.0 models behind [Ghost](https://github.com/ferdousbhai/ghost) and [For you](https://github.com/ferdousbhai/for-you). Overview and install commands live at [ferdousbhai.com/ghost-models](https://ferdousbhai.com/ghost-models).
+Single training, evaluation, and continuous learning repository for the local Apache-2.0 models behind [Ghost](https://ferdousbhai.com/ghost) ([GitHub](https://github.com/ferdousbhai/ghost)) and [For you](https://ferdousbhai.com/for-you) ([GitHub](https://github.com/ferdousbhai/for-you)). Overview and install commands live at [ferdousbhai.com/ghost-models](https://ferdousbhai.com/ghost-models).
 
 Binary weights (`.gguf`, `.litertlm`, and LoRA `.tar.gz`) live on Hugging Face, not in git. This repository holds all zero-PII synthetic training shards, held-out blocklists and eval harnesses, champion baselines, BF16 LoRA trainers, LiteRT-LM exporters, and the weekly Neon-as-Teacher continuous learning flywheels for all models.
 
