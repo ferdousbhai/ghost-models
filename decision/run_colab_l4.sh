@@ -34,9 +34,19 @@ alloc_and_verify() {
     timeout --kill-after=5 30 "${COLAB[@]}" exec -s "$SESS" --timeout 20 <<< 'print("KERNEL_READY", flush=True)'
 }
 
-if ! alloc_and_verify L4; then
-    echo "[retry] Retrying L4 once..."
-    alloc_and_verify L4
+COLAB_GPUS="${COLAB_GPUS:-L4,A100}"
+IFS=',' read -r -a GPU_CANDIDATES <<< "$COLAB_GPUS"
+ALLOCATED=0
+for gpu in "${GPU_CANDIDATES[@]}"; do
+    if alloc_and_verify "$gpu"; then
+        ALLOCATED=1
+        break
+    fi
+    echo "[retry] Allocation failed for $gpu; trying next accelerator..."
+done
+if (( ! ALLOCATED )); then
+    echo "Failed to allocate any Colab GPU from [$COLAB_GPUS]." >&2
+    exit 1
 fi
 
 echo "=== 3. Uploading bundle into /content/train_bundle_v3.tar.gz (with retry) ==="
