@@ -201,6 +201,7 @@ done
 (( DONE )) || { echo "Timed out waiting for detached GCP L4 job" >&2; exit 1; }
 
 echo "=== 6. Downloading reports, LoRA backup, templates, and Q8_0 GGUF ==="
+MISSING=()
 for fn in \
   training_report.json \
   systemone.jinja \
@@ -218,8 +219,10 @@ for fn in \
   ghost_decision_lora.tar.gz \
   ghost-decision-0.8b-Q8_0.gguf
 do
-  gcp_scp_retry "$VM_NAME:~/ghost_decision/out/$fn" "$OUT/$fn" || true
+  # An earlier run's file must never pass for this one's.
+  gcp_scp_retry "$VM_NAME:~/ghost_decision/out/$fn" "$OUT/$fn" || { rm -f "$OUT/$fn"; MISSING+=("$fn"); }
 done
 
 ls -lh "$OUT"
+(( ${#MISSING[@]} == 0 )) || { echo "Failed to download: ${MISSING[*]}" >&2; exit 1; }
 echo "=== DONE! Ephemeral VM + disk will now be deleted via EXIT trap. ==="
