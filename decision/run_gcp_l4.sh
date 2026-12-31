@@ -7,6 +7,7 @@
 #
 # Usage:
 #   GCP_PROJECT=<project-id> bash run_gcp_l4.sh [data_dir]
+#   RESUME_VM=<name> GCP_ZONE=<zone> GCP_PROJECT=<project-id> bash run_gcp_l4.sh   # rejoin a run
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -20,7 +21,8 @@ GCP_ZONES="${GCP_ZONES:-asia-southeast1-c,asia-southeast1-b,asia-southeast1-a,as
 GCP_PROVISIONING="${GCP_MODEL:-SPOT}"
 GCP_MACHINE_TYPE="${GCP_MACHINE_TYPE:-g2-standard-12}"
 GCP_IMAGE_FAMILY="${GCP_IMAGE_FAMILY:-pytorch-2-9-cu129-ubuntu-2404-nvidia-580}"
-VM_NAME="ghost-decision-$(date -u +%Y%m%d%H%M%S)"
+RESUME_VM="${RESUME_VM:-}"
+VM_NAME="${RESUME_VM:-ghost-decision-$(date -u +%Y%m%d%H%M%S)}"
 ACTIVE_ZONE=""
 
 SSH_FLAGS=(
@@ -77,6 +79,11 @@ gcp_scp_retry() {
   return 1
 }
 
+if [[ -n "$RESUME_VM" ]]; then
+[[ -n "$GCP_ZONE" ]] || { echo "RESUME_VM needs GCP_ZONE" >&2; exit 2; }
+ACTIVE_ZONE="$GCP_ZONE"
+echo "=== Rejoining $VM_NAME in $GCP_ZONE ==="
+else
 echo "=== 1. Packing unified training & 290-case eval bundle ==="
 BUNDLE="$OUT/train_bundle.tar.gz"
 tar -czf "$BUNDLE" \
@@ -113,9 +120,12 @@ for prov in "${PROV_CANDIDATES[@]}"; do
       --boot-disk-type=pd-balanced
       --boot-disk-auto-delete
       --metadata=install-nvidia-driver=True
+      # Google deletes the VM itself if this machine is offline when the run ends.
+      --max-run-duration=4h
+      --instance-termination-action=DELETE
     )
     if [[ "$prov" == "SPOT" ]]; then
-      CREATE_ARGS+=(--provisioning-model=SPOT --instance-termination-action=DELETE)
+      CREATE_ARGS+=(--provisioning-model=SPOT)
     fi
     if gcloud "${CREATE_ARGS[@]}"; then
       ACTIVE_ZONE="$z"
@@ -168,15 +178,14 @@ rm -f ~/ghost_decision/out/EXIT_CODE
 nohup bash -c '~/run_train.sh; echo \$? > ~/ghost_decision/out/EXIT_CODE' </dev/null >/dev/null 2>&1 &
 echo "DETACHED_PID=\$!"
 EOF
+fi
 
 echo "=== 5. Monitoring detached GCP L4 job ==="
 LAST_LINES=0
-CONSEC_ERR=0
 DEADLINE=$(( $(date +%s) + 10800 ))
 DONE=0
 while (( $(date +%s) < DEADLINE )); do
   if OUT_CHUNK="$(gcp_ssh --command="tail -n +$((LAST_LINES + 1)) ~/ghost_decision/out/train.log 2>/dev/null || true" 2>/dev/null)"; then
-    CONSEC_ERR=0
     if [[ -n "$OUT_CHUNK" ]]; then
       printf '%s\n' "$OUT_CHUNK"
       ADDED="$(printf '%s\n' "$OUT_CHUNK" | wc -l)"
@@ -192,9 +201,13 @@ while (( $(date +%s) < DEADLINE )); do
       break
     fi
   else
-    CONSEC_ERR=$(( CONSEC_ERR + 1 ))
-    echo "[monitor warn #$CONSEC_ERR] transient SSH poll failure" >&2
-    (( CONSEC_ERR < 30 )) || { echo "Too many consecutive SSH poll failures" >&2; exit 1; }
+    # The job runs without us, so an outage here is waited out. Only a VM that Google says is gone ends the run.
+    if STATE="$(gcloud compute instances list --project="$GCP_PROJECT" --filter="name=$VM_NAME" --format='value(status)' 2>/dev/null)" \
+      && [[ "$STATE" != "RUNNING" ]]; then
+      echo "VM $VM_NAME is ${STATE:-gone}" >&2
+      exit 1
+    fi
+    echo "[monitor] can't reach $VM_NAME, trying again" >&2
   fi
   sleep 20
 done
