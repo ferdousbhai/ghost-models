@@ -21,6 +21,7 @@ Dataset, Neon / Google teacher distillation, BF16 LoRA fine-tuning, 250-case `/v
 |---|---|
 | `raw_shards/*.jsonl` | 10 Neon-authored, zero-PII synthetic shards (4,691 rows total) covering `ambient`, `relevance`, `general_replay`, `tool_veto`, and `lanes` |
 | `heldout_blocklist.txt`, `lanes_heldout_blocklist.txt`, `tool_veto_heldout_blocklist.txt` | Zero-leakage held-out topic/phrase blocklists for shard authors & overlap guards |
+| `author_live_gaps_shard.py` | Neon author of fictional rows for gaps seen live (`--set live` or `--set mail`) |
 | `build_dataset.py` | Stage 1–5 builder for `ambient` + `relevance` + `general_replay` (`data_v2/`), teacher safety audit, Clean-Teacher/Noisy-Student injection aug, `--extra-shard` support |
 | `build_lanes_and_merge.py` | `lanes` (`lane` + `route`) builder, audit, injection aug, `--extra-shard` support, and merge with `data_v2/` → unified `data_v3/` |
 | `train.py` | BF16 LoRA trainer (`labqoat/qev-0.8b`), sliced `lm_head`, dynamic token-budget right-padded batching, dual template mix, separate per-type temperature calibration, GGUF `Q8_0` export |

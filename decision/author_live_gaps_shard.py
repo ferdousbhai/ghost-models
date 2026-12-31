@@ -72,6 +72,20 @@ ARCHETYPES: list[tuple[str, str, str]] = [
     ),
 ]
 
+# Gaps seen on a large sample of real mail: wanted mail hidden, and known companies called spam or blocked.
+MAIL_ARCHETYPES: list[tuple[str, str, str]] = [
+    ("mail_business_reply", "human_email", "BUSINESS CORRESPONDENCE THE OWNER IS PART OF (MUST KEEP, handle, NEVER spam/block): replies and first answers from architects, law firms, consultants, builders, hotels, dealers and suppliers to an inquiry the OWNER sent: fees, scope, availability, a meeting invitation, questions back. Senders are role addresses (`info@`, `sales@`, `marketing@`, `cr@`) as often as named people, many with display name = company. Titles look like the owner's own inquiry subject, often with `Re:` or a ticket number. The snippet answers or quotes the owner's request. EN with some ID/ES/DE/FR."),
+    ("mail_cold_pitch_contrast", "cold_sales_contrast", "HARD CONTRAST, UNSOLICITED PITCH (spam/block): the same kinds of company and role addresses, but nobody asked: mass outreach selling SEO, outsourcing, leads, loans or listings, with generic flattery and no reference to anything the owner requested."),
+    ("mail_account_security", "legit_security_alert", "ACCOUNT SECURITY AND ACCESS NOTICE FROM A REAL SERVICE (MUST KEEP, fyi/handle, high loss risk, NEVER spam/block): password or email changed, new device, two-step turned off, an invitation to a workspace or mailbox, a sign-in code, at banks, brokers, mail hosts, registrars and developer platforms."),
+    ("mail_money_needs_look", "urgent_bank_billing", "MONEY THE OWNER SHOULD LOOK AT (MUST KEEP, high loss risk): an unusually large card charge, an invoice now payable, a card on file about to expire, a failed or refused payment, a polite dunning letter with an account number from a real supplier's credit control. NEVER spam/block."),
+    ("mail_money_routine_contrast", "monthly_statement", "HARD CONTRAST, ROUTINE MONEY RECORD (dismiss, high loss risk, never archived automatically, never blocked): small card purchase receipts, monthly activity or bank statements, trade confirmations, e-tax receipts delivered as an attachment, 'minimum invoice amount not reached', autopay succeeded. Several languages."),
+    ("mail_travel_change", "urgent_travel_delivery", "TRAVEL OR DELIVERY THAT MATTERS TODAY OR TOMORROW (MUST KEEP, fyi/handle): gate or schedule change, check-in open, flight notification for a date within two days of `today`, roaming notice on arrival, order ready for pickup, courier needs an answer. The dates in the text must agree with `today`."),
+    ("mail_travel_aftermath_contrast", "newsletter_promo", "HARD CONTRAST, AFTER THE TRIP OR PURCHASE (archive): 'How was your flight?', stay and support surveys, review requests, loyalty point summaries from the same airlines, hotels, shops and help desks."),
+    ("mail_known_company_update", "routine_confirmation", "UPDATE FROM A COMPANY THE OWNER USES (fyi, dismiss or archive, NEVER spam/block): an application or listing approved, a programme joined, a support case updated, onboarding tips, a plan's terms changed, an offer for existing customers. A known service is never junk, even when it is promotional."),
+    ("mail_fake_urgency_promo", "newsletter_promo", "HARD CONTRAST, PROMO DRESSED AS A TASK (archive, not keep, not block): '[Action Required] Your trial has ended', 'Complete your setup', 'You are almost ready', 'Your site needs SSL', from legitimate companies, where nothing breaks if the owner ignores it."),
+    ("chat_short_direct", "human_chat", "SHORT DIRECT 1:1 CHAT (MUST KEEP, handle): `kind` is `inbox`, `source` is whatsapp/telegram/signal/google-messages/imessage, `snippet` is \"\" and the whole message is in `title`: one-letter pings, a seasonal greeting to the owner personally, a question about a place, a purchase, a photo or a plan, a contact's tip that starts like advice. EN/ID/ES/FI and mixed language. Never a group, never a bare acknowledgment."),
+]
+
 
 def norm_text(s: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", (s or "").lower())).strip()
@@ -174,7 +188,7 @@ def make_prompt(bucket: str, archetype: str, desc: str, batch_idx: int, count: i
             "STRICT SCHEMA (every line must match):",
             '{"id":"lg_<unique>","task":"ambient","archetype":"'
             + archetype
-            + '","state":{"today":"2026-08-19","kind":"inbox|source","source":"whatsapp|signal|telegram|google-messages|mail|gmail|cloudmail|hey|icloud-mail|hey-screener","from":"...","title":"...","snippet":"...","due":null}}',
+            + '","state":{"today":"2026-08-19","kind":"inbox|source","source":"whatsapp|signal|telegram|google-messages|imessage|mail|gmail|cloudmail|hey|icloud-mail|hey-screener","from":"...","title":"...","snippet":"...","due":null}}',
             "",
             "STRICT RULES:",
             "1. 100% fictional zero-PII entities ONLY: use ONLY `*.example` or `*.test` domains for ALL emails and URLs, and NEVER use `/home/...` or `/Users/...`.",
@@ -188,6 +202,7 @@ def make_prompt(bucket: str, archetype: str, desc: str, batch_idx: int, count: i
 
 def author_shard(
     out_path: Path,
+    archetypes: list[tuple[str, str, str]] = ARCHETYPES,
     per_bucket: int = 32,
     batch_size: int = 16,
     workers: int = 4,
@@ -208,7 +223,7 @@ def author_shard(
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     jobs: list[tuple[str, str, str, int, int]] = []
-    for bucket, arch, desc in ARCHETYPES:
+    for bucket, arch, desc in archetypes:
         need = max(0, per_bucket - by_bucket[bucket])
         bidx = by_bucket[bucket] // max(1, batch_size)
         while need > 0:
@@ -267,7 +282,8 @@ def author_shard(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Author zero-PII frontier Neon live-gaps ambient shard")
-    ap.add_argument("--out", type=Path, default=BASE / "raw_shards" / "shard_live_gaps.jsonl")
+    ap.add_argument("--set", choices=("live", "mail"), default="live", help="Which gaps to author; `mail` writes shard_mail_gaps.jsonl")
+    ap.add_argument("--out", type=Path)
     ap.add_argument("--per-bucket", type=int, default=32)
     ap.add_argument("--batch-size", type=int, default=16)
     ap.add_argument("--workers", type=int, default=4)
@@ -275,7 +291,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=int, default=420)
     args = ap.parse_args(argv)
     author_shard(
-        args.out,
+        args.out or BASE / "raw_shards" / f"shard_{args.set}_gaps.jsonl",
+        MAIL_ARCHETYPES if args.set == "mail" else ARCHETYPES,
         per_bucket=args.per_bucket,
         batch_size=args.batch_size,
         workers=args.workers,
