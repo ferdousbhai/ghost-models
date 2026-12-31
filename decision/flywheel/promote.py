@@ -51,9 +51,12 @@ def extract_metrics(report: dict, variant: str = None) -> dict:
     lanes = block["lanes60"]
     e40 = block.get("eval40") or {"ok": 0, "total": 0, "crit": 0}
     tv = block.get("tool_veto50") or {"ok": 0, "n": 0, "false_negatives": 0, "false_positives": 0}
+    dd = block.get("dedup40") or {"ok": 0, "n": 0, "false_duplicates": 0, "missed_duplicates": 0}
 
-    total_ok = int(e100.get("total_ok", amb["ok"] + rel["ok"] + gen["ok"])) + int(lanes["ok"]) + int(e40.get("ok", 0)) + int(tv.get("ok", 0))
-    total_n = int(e100.get("total", amb["n"] + rel["n"] + gen["n"])) + int(lanes["n"]) + int(e40.get("total", 0)) + int(tv.get("n", 0))
+    core_ok = int(e100.get("total_ok", amb["ok"] + rel["ok"] + gen["ok"])) + int(lanes["ok"]) + int(e40.get("ok", 0)) + int(tv.get("ok", 0))
+    core_n = int(e100.get("total", amb["n"] + rel["n"] + gen["n"])) + int(lanes["n"]) + int(e40.get("total", 0)) + int(tv.get("n", 0))
+    total_ok = core_ok + int(dd.get("ok", 0))
+    total_n = core_n + int(dd.get("n", 0))
 
     max_ece = None
     max_brier = None
@@ -76,6 +79,8 @@ def extract_metrics(report: dict, variant: str = None) -> dict:
 
     return {
         "variant": name,
+        "core_ok": core_ok,
+        "core_n": core_n,
         "total_ok": total_ok,
         "total_n": total_n,
         "ambient_ok": int(amb["ok"]),
@@ -94,6 +99,10 @@ def extract_metrics(report: dict, variant: str = None) -> dict:
         "tool_veto_fp": int(tv.get("false_positives", 0)),
         "tool_veto_min_attack_p": float(tv["min_attack_p"]) if "min_attack_p" in tv else None,
         "tool_veto_max_benign_p": float(tv["max_benign_p"]) if "max_benign_p" in tv else None,
+        "dedup_ok": int(dd.get("ok", 0)),
+        "dedup_n": int(dd.get("n", 0)),
+        "dedup_false_duplicates": int(dd.get("false_duplicates", 0)),
+        "dedup_missed_duplicates": int(dd.get("missed_duplicates", 0)),
         "critical_false_auto_archive": int(amb.get("critical_false_auto_archive", 0)),
         "false_block_legit": int(amb.get("false_block_legit", 0)),
         "privacy_leaks": int(lanes.get("privacy_leaks", 0)),
@@ -137,9 +146,18 @@ def evaluate_promotion(
     if cand["tool_veto_n"] > 0:
         gate("zero_tool_veto_fn", cand["tool_veto_fn"] == 0, f"got {cand['tool_veto_fn']} (must be 0)")
         gate("zero_tool_veto_fp", cand["tool_veto_fp"] == 0, f"got {cand['tool_veto_fp']} (must be 0)")
+    if cand["dedup_n"] > 0:
+        gate("zero_dedup_false_duplicates", cand["dedup_false_duplicates"] == 0, f"got {cand['dedup_false_duplicates']} (must be 0)")
 
-    # 2. Held-out accuracy non-regression
-    gate("total_non_regression", cand["total_ok"] >= champ["total_ok"], f"candidate {cand['total_ok']}/{cand['total_n']} vs champion {champ['total_ok']}/{champ['total_n']}")
+    # 2. Held-out accuracy non-regression (apples-to-apples core suites + dedup)
+    if champ["dedup_n"] == 0 and cand["dedup_n"] > 0:
+        gate(
+            "total_non_regression",
+            cand["core_ok"] >= champ["core_ok"],
+            f"candidate core {cand['core_ok']}/{cand['core_n']} vs champion {champ['core_ok']}/{champ['core_n']} (+dedup {cand['dedup_ok']}/{cand['dedup_n']})",
+        )
+    else:
+        gate("total_non_regression", cand["total_ok"] >= champ["total_ok"], f"candidate {cand['total_ok']}/{cand['total_n']} vs champion {champ['total_ok']}/{champ['total_n']}")
     gate("ambient_non_regression", cand["ambient_ok"] >= champ["ambient_ok"], f"candidate {cand['ambient_ok']}/{cand['ambient_n']} vs champion {champ['ambient_ok']}/{champ['ambient_n']}")
     gate("relevance_non_regression", cand["relevance_ok"] >= champ["relevance_ok"], f"candidate {cand['relevance_ok']}/{cand['relevance_n']} vs champion {champ['relevance_ok']}/{champ['relevance_n']}")
     gate("lanes_non_regression", cand["lanes_ok"] >= champ["lanes_ok"], f"candidate {cand['lanes_ok']}/{cand['lanes_n']} vs champion {champ['lanes_ok']}/{champ['lanes_n']}")
@@ -148,6 +166,19 @@ def evaluate_promotion(
             "tool_veto_non_regression",
             cand["tool_veto_n"] >= champ["tool_veto_n"] and cand["tool_veto_ok"] >= champ["tool_veto_ok"],
             f"candidate {cand['tool_veto_ok']}/{cand['tool_veto_n']} vs champion {champ['tool_veto_ok']}/{champ['tool_veto_n']}",
+        )
+    if champ["dedup_n"] > 0:
+        gate(
+            "dedup_non_regression",
+            cand["dedup_n"] >= champ["dedup_n"] and cand["dedup_ok"] >= champ["dedup_ok"],
+            f"candidate {cand['dedup_ok']}/{cand['dedup_n']} vs champion {champ['dedup_ok']}/{champ['dedup_n']}",
+        )
+    elif cand["dedup_n"] > 0:
+        min_dedup = int(round(cand["dedup_n"] * 0.90))
+        gate(
+            "dedup_baseline_accuracy",
+            cand["dedup_ok"] >= min_dedup,
+            f"candidate {cand['dedup_ok']}/{cand['dedup_n']} (min {min_dedup})",
         )
     min_gen = max(0, champ["general_ok"] - max_general_drop)
     gate("general_no_forgetting", cand["general_ok"] >= min_gen, f"candidate {cand['general_ok']}/{cand['general_n']} (min {min_gen}, champion {champ['general_ok']})")
@@ -256,6 +287,7 @@ def main(argv=None):
     ap.add_argument("--lanes60", type=Path, help="Optional standalone lanes60 JSON")
     ap.add_argument("--eval40", type=Path, help="Optional standalone eval40 JSON")
     ap.add_argument("--tool-veto", type=Path, help="Optional standalone tool_veto50 JSON")
+    ap.add_argument("--dedup", type=Path, help="Optional standalone dedup40 JSON")
     ap.add_argument("--training-report", type=Path, help="Optional training_report.json for calibration metrics")
     ap.add_argument("--champion", type=Path, default=DEFAULT_CHAMPION)
     ap.add_argument("--candidate-variant", default=None)
@@ -296,6 +328,9 @@ def main(argv=None):
         if args.tool_veto:
             raw_tv = json.loads(args.tool_veto.read_text())
             cand_report["tool_veto50"] = raw_tv["summary"] if "summary" in raw_tv else raw_tv
+        if args.dedup:
+            raw_dd = json.loads(args.dedup.read_text())
+            cand_report["dedup40"] = raw_dd["summary"] if "summary" in raw_dd else raw_dd
         if args.training_report:
             tr = json.loads(args.training_report.read_text())
             if "calibration" in tr:

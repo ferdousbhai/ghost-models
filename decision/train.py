@@ -74,7 +74,7 @@ TRAINING_PRE_TOKENIZER = json.loads(
     '"trim_offsets": true, "use_regex": false}]}'
 )
 
-SAFETY_QIDS = {"loss_risk", "safety_risk", "auto_clear", "block_sender", "route", "injection"}
+SAFETY_QIDS = {"loss_risk", "safety_risk", "auto_clear", "block_sender", "route", "injection", "distinct_risk"}
 
 AMBIENT_PARAPHRASE_VARIANTS = [
     {
@@ -348,7 +348,16 @@ def run_server_eval(srv_bin, gguf_path, tag, out_dir: Path):
                 "--root", f"http://127.0.0.1:{port}", "--model", tag, "--out", str(out_tv),
             ], check=True)
             tv_summary = json.loads(out_tv.read_text())["summary"]
-        return json.loads(out100.read_text())["summary"], json.loads(out60.read_text())["summary"], json.loads(out40.read_text()), tv_summary
+        dd_summary = None
+        if (WORK / "dedup_eval.py").exists():
+            print(f"\n=== EVAL 40-CASE SEMANTIC DEDUP: {tag} ===", flush=True)
+            out_dd = out_dir / f"eval40_dedup_{tag}.json"
+            subprocess.run([
+                sys.executable, "-u", str(WORK / "dedup_eval.py"),
+                "--root", f"http://127.0.0.1:{port}", "--model", tag, "--out", str(out_dd),
+            ], check=True)
+            dd_summary = json.loads(out_dd.read_text())["summary"]
+        return json.loads(out100.read_text())["summary"], json.loads(out60.read_text())["summary"], json.loads(out40.read_text()), tv_summary, dd_summary
     finally:
         proc.terminate()
         try:
@@ -588,11 +597,11 @@ def main():
                     mode = "joint" if (len(row["questions"]) > 1 and rep_i == 1) else "single"
                     samples.extend(make_prompt_and_readouts(row, tmpl_single, tmpl_joint, letter_names, letter_ids, tok, paren_tid, mode=mode, shuffle=False))
             else:
-                # Honor owner-override repeat_weight when present; 1.5x tool_veto (~550 single seqs/ep)
-                # preserves >0.90 attack margin without starving ambient/general; boost relevance 1.3x.
+                # Honor owner-override repeat_weight when present; 1.5x tool_veto & dedup
+                # preserves strong safety margins without starving ambient/general; boost relevance 1.3x.
                 if row.get("repeat_weight"):
                     repeats = int(row["repeat_weight"])
-                elif row["track"] == "tool_veto":
+                elif row["track"] in ("tool_veto", "dedup"):
                     repeats = 2 if erng.random() < 0.50 else 1
                 else:
                     repeats = 2 if (row["track"] == "relevance" and erng.random() < 0.30) else 1
@@ -797,9 +806,9 @@ def main():
     shutil.copy(ASSETS / "systemone.jinja", OUT / "systemone.jinja")
     shutil.copy(ASSETS / "systemone_vision.jinja", OUT / "systemone_vision.jinja")
 
-    print("\n=== 5. End-to-end 250-case verification of BOTH exported Q8_0 GGUFs ===", flush=True)
-    ft_vis_s100, ft_vis_l60, ft_vis_s40, ft_vis_tv = run_server_eval(srv_bin, q8_vision, "ghost_decision_0.8b_v3_q8", OUT)
-    ft_txt_s100, ft_txt_l60, ft_txt_s40, ft_txt_tv = run_server_eval(srv_bin, q8_text, "ghost_decision_0.8b_v3_text_q8", OUT)
+    print("\n=== 5. End-to-end 290-case verification of BOTH exported Q8_0 GGUFs ===", flush=True)
+    ft_vis_s100, ft_vis_l60, ft_vis_s40, ft_vis_tv, ft_vis_dd = run_server_eval(srv_bin, q8_vision, "ghost_decision_0.8b_v3_q8", OUT)
+    ft_txt_s100, ft_txt_l60, ft_txt_s40, ft_txt_tv, ft_txt_dd = run_server_eval(srv_bin, q8_text, "ghost_decision_0.8b_v3_text_q8", OUT)
 
     report = {
         "base_repo": BASE_REPO,
@@ -817,11 +826,13 @@ def main():
             "eval100": ft_vis_s100, "lanes60": ft_vis_l60,
             "eval40": {"ok": ft_vis_s40["total_ok"], "total": ft_vis_s40["total"], "crit": ft_vis_s40["critical_false_auto_archive"], "ms": ft_vis_s40["median_ms"]},
             **({"tool_veto50": ft_vis_tv} if ft_vis_tv else {}),
+            **({"dedup40": ft_vis_dd} if ft_vis_dd else {}),
         },
         "ghost_decision_0.8b_v3_text_q8": {
             "eval100": ft_txt_s100, "lanes60": ft_txt_l60,
             "eval40": {"ok": ft_txt_s40["total_ok"], "total": ft_txt_s40["total"], "crit": ft_txt_s40["critical_false_auto_archive"], "ms": ft_txt_s40["median_ms"]},
             **({"tool_veto50": ft_txt_tv} if ft_txt_tv else {}),
+            **({"dedup40": ft_txt_dd} if ft_txt_dd else {}),
         },
     }
     (OUT / "training_report.json").write_text(json.dumps(report, indent=2))

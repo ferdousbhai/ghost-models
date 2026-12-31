@@ -16,10 +16,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "=== 1. Packing unified training & 250-case eval bundle ==="
+echo "=== 1. Packing unified training & 290-case eval bundle ==="
 BUNDLE="$OUT/train_bundle.tar.gz"
 tar -czf "$BUNDLE" \
-    -C "$SCRIPT_DIR" train.py ghost_decision_eval.py lanes_eval.py tool_veto_eval.py probe_google_teacher.py ghost_systemone_eval.py ghost_triage_eval.py \
+    -C "$SCRIPT_DIR" train.py ghost_decision_eval.py lanes_eval.py tool_veto_eval.py dedup_eval.py probe_google_teacher.py ghost_systemone_eval.py ghost_triage_eval.py \
     -C "$DATA_DIR" train.jsonl val.jsonl
 ls -lh "$BUNDLE"
 
@@ -91,7 +91,7 @@ state.auth_provider = AuthProvider.ADC
 sess_name, colab_bin = sys.argv[1], sys.argv[2]
 t0 = time.monotonic()
 last_hb = t0
-max_secs = 6600  # 110m safety ceiling
+max_secs = 10800  # 180m safety ceiling
 last_len = 0
 consecutive_errs = 0
 
@@ -139,7 +139,7 @@ while time.monotonic() - t0 < max_secs:
             raise SystemExit("Too many consecutive HTTPS monitor failures")
     time.sleep(20)
 else:
-    raise SystemExit("Timed out after 110m waiting for detached Colab job")
+    raise SystemExit("Timed out after 180m waiting for detached Colab job")
 PYEOF
 
 echo "=== 6. Streaming reports, LoRA backup, jinja templates, and ONE Q8_0 GGUF (resumable HTTP Range) ==="
@@ -152,10 +152,12 @@ for fn in \
     eval60_lanes_ghost_decision_0.8b_v3_q8.json \
     eval40_ghost_decision_0.8b_v3_q8.json \
     eval50_tool_veto_ghost_decision_0.8b_v3_q8.json \
+    eval40_dedup_ghost_decision_0.8b_v3_q8.json \
     eval100_ghost_decision_0.8b_v3_text_q8.json \
     eval60_lanes_ghost_decision_0.8b_v3_text_q8.json \
     eval40_ghost_decision_0.8b_v3_text_q8.json \
     eval50_tool_veto_ghost_decision_0.8b_v3_text_q8.json \
+    eval40_dedup_ghost_decision_0.8b_v3_text_q8.json \
     ghost_decision_lora.tar.gz \
     ghost-decision-0.8b-Q8_0.gguf
 do
