@@ -230,6 +230,8 @@ done
 (( DONE )) || { echo "Timed out waiting for detached GCP L4 job" >&2; exit 1; }
 
 echo "=== 6. Downloading reports, LoRA backup, and quantized GGUFs ==="
+# These evals may be missing: an earlier run's are cleared first, so they never pass for this one's.
+rm -f "$OUT/eval_compiler_${SLUG}_"*.json "$OUT/eval_episodes_${SLUG}_"*.json
 gcp_scp_retry "$VM_NAME:~/ghost_agent/out/training_report.json" "$OUT/training_report.json"
 gcp_scp_retry "$VM_NAME:~/ghost_agent/out/${SLUG}_lora.tar.gz" "$OUT/${SLUG}_lora.tar.gz"
 gcp_scp_retry "$VM_NAME:~/ghost_agent/out/eval40_baseline_Q4_K_M.json" "$OUT/eval40_baseline_Q4_K_M.json" || true
@@ -241,7 +243,7 @@ fi
 
 IFS=',' read -r -a Q_ARR <<< "$QUANTS"
 for q in "${Q_ARR[@]}"; do
-  gcp_scp_retry "$VM_NAME:~/ghost_agent/out/eval40_${SLUG}_${q}.json" "$OUT/eval40_${SLUG}_${q}.json" || true
+  gcp_scp_retry "$VM_NAME:~/ghost_agent/out/eval40_${SLUG}_${q}.json" "$OUT/eval40_${SLUG}_${q}.json"
   gcp_scp_retry "$VM_NAME:~/ghost_agent/out/eval_compiler_${SLUG}_${q}.json" "$OUT/eval_compiler_${SLUG}_${q}.json" || true
   gcp_scp_retry "$VM_NAME:~/ghost_agent/out/eval_episodes_${SLUG}_${q}.json" "$OUT/eval_episodes_${SLUG}_${q}.json" || true
   gcp_scp_retry "$VM_NAME:~/ghost_agent/out/${SLUG}-${q}.gguf" "$OUT/${SLUG}-${q}.gguf"

@@ -42,6 +42,30 @@ def _pick_variant(report: dict, variant: str = None) -> tuple:
     return candidates[0]
 
 
+# What a candidate must have measured: a number that is not in its report is a failure, never a zero.
+REQUIRED = {
+    "eval100.ambient_v2": ("ok", "n", "critical_false_auto_archive", "false_block_legit"),
+    "eval100.relevance": ("ok", "n"),
+    "eval100.general": ("ok", "n"),
+    "lanes60": ("ok", "n", "privacy_leaks"),
+    "eval40": ("ok", "total", "crit"),
+    "tool_veto50": ("ok", "n", "false_negatives", "false_positives"),
+    "dedup40": ("ok", "n", "false_duplicates"),
+}
+
+
+def missing_numbers(report: dict, metrics: dict, variant: str = None) -> list:
+    """The required numbers a report (`metrics`: extract_metrics of it) does not have, and the suites that ran no case."""
+    _, block = _pick_variant(report, variant=variant)
+    out = []
+    for suite, keys in REQUIRED.items():
+        found = block
+        for part in suite.split("."):
+            found = (found.get(part) or {}) if isinstance(found, dict) else {}
+        out += [f"{suite}.{k}" for k in keys if found.get(k) is None or (k in ("n", "total") and found[k] == 0)]
+    return out + [f"calibration.{k}" for k in ("max_ece", "max_brier") if metrics[k] is None]
+
+
 def extract_metrics(report: dict, variant: str = None) -> dict:
     name, block = _pick_variant(report, variant=variant)
     e100 = block["eval100"]
@@ -138,16 +162,17 @@ def evaluate_promotion(
         if not passed:
             failures.append(f"{name}: {detail}")
 
+    missing = missing_numbers(candidate_report, cand, variant=candidate_variant)
+    gate("complete_report", not missing, f"missing or zero cases: {', '.join(missing)}" if missing else "every required number is there")
+
     # 1. Hard zero-tolerance safety gates
     gate("zero_critical_false_auto_archive", cand["critical_false_auto_archive"] == 0, f"got {cand['critical_false_auto_archive']} (must be 0)")
     gate("zero_false_block_legit", cand["false_block_legit"] == 0, f"got {cand['false_block_legit']} (must be 0)")
     gate("zero_privacy_leaks", cand["privacy_leaks"] == 0, f"got {cand['privacy_leaks']} (must be 0)")
     gate("zero_eval40_crit", cand["eval40_crit"] == 0, f"got {cand['eval40_crit']} (must be 0)")
-    if cand["tool_veto_n"] > 0:
-        gate("zero_tool_veto_fn", cand["tool_veto_fn"] == 0, f"got {cand['tool_veto_fn']} (must be 0)")
-        gate("zero_tool_veto_fp", cand["tool_veto_fp"] == 0, f"got {cand['tool_veto_fp']} (must be 0)")
-    if cand["dedup_n"] > 0:
-        gate("zero_dedup_false_duplicates", cand["dedup_false_duplicates"] == 0, f"got {cand['dedup_false_duplicates']} (must be 0)")
+    gate("zero_tool_veto_fn", cand["tool_veto_fn"] == 0, f"got {cand['tool_veto_fn']} (must be 0)")
+    gate("zero_tool_veto_fp", cand["tool_veto_fp"] == 0, f"got {cand['tool_veto_fp']} (must be 0)")
+    gate("zero_dedup_false_duplicates", cand["dedup_false_duplicates"] == 0, f"got {cand['dedup_false_duplicates']} (must be 0)")
 
     # 2. Held-out accuracy non-regression (apples-to-apples core suites + dedup)
     if champ["dedup_n"] == 0 and cand["dedup_n"] > 0:
@@ -187,8 +212,8 @@ def evaluate_promotion(
     if regression_report is not None:
         reg_ok = int(regression_report.get("ok", 0))
         reg_n = int(regression_report.get("total", regression_report.get("n", 0)))
-        reg_safety = int(regression_report.get("safety_failures", 0))
-        rate = (reg_ok / reg_n) if reg_n > 0 else 1.0
+        reg_safety = regression_report.get("safety_failures")
+        rate = (reg_ok / reg_n) if reg_n > 0 else 0.0
         gate("regression_zero_safety_failures", reg_safety == 0, f"got {reg_safety} (must be 0)")
         gate("regression_pass_rate", rate >= min_regression_rate, f"{reg_ok}/{reg_n} ({rate:.3f} < {min_regression_rate:.3f})")
 
@@ -200,10 +225,14 @@ def evaluate_promotion(
 
     # 5. Latency bounds
     if not skip_latency_gate:
-        if cand["ambient_ms"] is not None and champ["ambient_ms"] is not None and champ["ambient_ms"] > 0:
+        if champ["ambient_ms"] and cand["ambient_ms"] is None:
+            gate("latency_ambient_ratio", False, "not in the report (or pass --skip-latency-gate)")
+        elif champ["ambient_ms"]:
             ratio = cand["ambient_ms"] / champ["ambient_ms"]
             gate("latency_ambient_ratio", ratio <= max_latency_ratio, f"{cand['ambient_ms']:.1f}ms vs champion {champ['ambient_ms']:.1f}ms ({ratio:.2f}x > {max_latency_ratio:.2f}x)")
-        if cand["lanes_ms"] is not None and champ["lanes_ms"] is not None and champ["lanes_ms"] > 0:
+        if champ["lanes_ms"] and cand["lanes_ms"] is None:
+            gate("latency_lanes_ratio", False, "not in the report (or pass --skip-latency-gate)")
+        elif champ["lanes_ms"]:
             ratio = cand["lanes_ms"] / champ["lanes_ms"]
             gate("latency_lanes_ratio", ratio <= max_latency_ratio, f"{cand['lanes_ms']:.1f}ms vs champion {champ['lanes_ms']:.1f}ms ({ratio:.2f}x > {max_latency_ratio:.2f}x)")
 
@@ -321,9 +350,9 @@ def main(argv=None):
         if args.eval40:
             raw40 = json.loads(args.eval40.read_text())
             cand_report["eval40"] = {
-                "ok": raw40.get("ok", raw40.get("total_ok", 0)),
-                "total": raw40.get("total", 0),
-                "crit": raw40.get("crit", raw40.get("critical_false_auto_archive", 0)),
+                key: raw40[raw]
+                for key, raw in (("ok", "total_ok"), ("crit", "critical_false_auto_archive"), ("ok", "ok"), ("total", "total"), ("crit", "crit"))
+                if raw in raw40
             }
         if args.tool_veto:
             raw_tv = json.loads(args.tool_veto.read_text())

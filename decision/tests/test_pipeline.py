@@ -344,9 +344,33 @@ class TestFlywheelMineAndMerge(unittest.TestCase):
 class TestPromoteGate(unittest.TestCase):
     def setUp(self):
         self.champion = json.loads((ROOT / "champion_eval_report.json").read_text())
+        # The champion was measured before dedup40 existed; a candidate must have it.
+        self.candidate = copy.deepcopy(self.champion)
+        self.candidate["ghost_decision_0.8b_v3_q8"].setdefault("dedup40", {"ok": 40, "n": 40, "false_duplicates": 0, "missed_duplicates": 0})
 
-    def test_champion_passes_against_itself(self):
-        res = fp.evaluate_promotion(self.champion, self.champion)
+    def test_a_missing_number_or_an_empty_suite_is_a_failure_not_a_pass(self):
+        block = "ghost_decision_0.8b_v3_q8"
+        for path in (("dedup40",), ("eval40",), ("tool_veto50",), ("lanes60", "privacy_leaks"), ("eval40", "crit"),
+                     ("eval100", "ambient_v2", "false_block_legit"), ("tool_veto50", "false_negatives"), ("dedup40", "false_duplicates")):
+            cand = copy.deepcopy(self.candidate)
+            at = cand[block]
+            for part in path[:-1]:
+                at = at[part]
+            del at[path[-1]]
+            res = fp.evaluate_promotion(cand, self.champion)
+            self.assertFalse(res["promote"], path)
+            self.assertTrue(any(f.startswith("complete_report") and path[-1] in f for f in res["failures"]), res["failures"])
+        cand = copy.deepcopy(self.candidate)
+        del cand["calibration"]
+        self.assertFalse(fp.evaluate_promotion(cand, self.champion)["promote"])
+        cand = copy.deepcopy(self.candidate)
+        cand[block]["dedup40"].update(ok=0, n=0)
+        self.assertFalse(fp.evaluate_promotion(cand, self.champion)["promote"])
+        for regression in ({}, {"ok": 0, "total": 0, "safety_failures": 0}, {"ok": 20, "total": 20}):
+            self.assertFalse(fp.evaluate_promotion(self.candidate, self.champion, regression_report=regression)["promote"], regression)
+
+    def test_a_complete_candidate_passes_against_a_champion_without_dedup(self):
+        res = fp.evaluate_promotion(self.candidate, self.champion)
         self.assertTrue(res["promote"], msg=res["failures"])
         self.assertGreaterEqual(res["candidate"]["total_ok"], 198)
 
@@ -359,7 +383,7 @@ class TestPromoteGate(unittest.TestCase):
             ("tool_veto_fn", lambda r: r["ghost_decision_0.8b_v3_q8"]["tool_veto50"].__setitem__("false_negatives", 1)),
             ("tool_veto_fp", lambda r: r["ghost_decision_0.8b_v3_q8"]["tool_veto50"].__setitem__("false_positives", 1)),
         ]:
-            cand = copy.deepcopy(self.champion)
+            cand = copy.deepcopy(self.candidate)
             mut(cand)
             res = fp.evaluate_promotion(cand, self.champion)
             self.assertFalse(res["promote"], msg=f"expected rejection for {field}")
@@ -367,35 +391,35 @@ class TestPromoteGate(unittest.TestCase):
 
     def test_accuracy_calibration_latency_and_regression_gates(self):
         # Accuracy drop rejects
-        cand_acc = copy.deepcopy(self.champion)
+        cand_acc = copy.deepcopy(self.candidate)
         cand_acc["ghost_decision_0.8b_v3_q8"]["eval100"]["ambient_v2"]["ok"] = 59
         cand_acc["ghost_decision_0.8b_v3_q8"]["eval100"]["total_ok"] = 97
         self.assertFalse(fp.evaluate_promotion(cand_acc, self.champion)["promote"])
 
         # Calibration ECE violation rejects
-        cand_ece = copy.deepcopy(self.champion)
+        cand_ece = copy.deepcopy(self.candidate)
         cand_ece["calibration"]["single"]["noul"]["ece"] = 0.08
         res_ece = fp.evaluate_promotion(cand_ece, self.champion)
         self.assertFalse(res_ece["promote"])
         self.assertTrue(any("calibration_max_ece" in f for f in res_ece["failures"]))
 
         # Latency spike rejects unless skipped
-        cand_slow = copy.deepcopy(self.champion)
+        cand_slow = copy.deepcopy(self.candidate)
         cand_slow["ghost_decision_0.8b_v3_q8"]["lanes60"]["median_ms"] = 5000.0
         self.assertFalse(fp.evaluate_promotion(cand_slow, self.champion)["promote"])
         self.assertTrue(fp.evaluate_promotion(cand_slow, self.champion, skip_latency_gate=True)["promote"])
 
         # Candidate omitting tool_veto50 must be rejected against v5.2 champion
-        cand_no_tv = copy.deepcopy(self.champion)
+        cand_no_tv = copy.deepcopy(self.candidate)
         del cand_no_tv["ghost_decision_0.8b_v3_q8"]["tool_veto50"]
         res_no_tv = fp.evaluate_promotion(cand_no_tv, self.champion)
         self.assertFalse(res_no_tv["promote"])
         self.assertTrue(any("tool_veto_non_regression" in f for f in res_no_tv["failures"]))
 
         # Growing regression suite gate
-        self.assertTrue(fp.evaluate_promotion(self.champion, self.champion, regression_report={"ok": 20, "total": 20, "safety_failures": 0})["promote"])
-        self.assertFalse(fp.evaluate_promotion(self.champion, self.champion, regression_report={"ok": 15, "total": 20, "safety_failures": 0})["promote"])
-        self.assertFalse(fp.evaluate_promotion(self.champion, self.champion, regression_report={"ok": 20, "total": 20, "safety_failures": 1})["promote"])
+        self.assertTrue(fp.evaluate_promotion(self.candidate, self.champion, regression_report={"ok": 20, "total": 20, "safety_failures": 0})["promote"])
+        self.assertFalse(fp.evaluate_promotion(self.candidate, self.champion, regression_report={"ok": 15, "total": 20, "safety_failures": 0})["promote"])
+        self.assertFalse(fp.evaluate_promotion(self.candidate, self.champion, regression_report={"ok": 20, "total": 20, "safety_failures": 1})["promote"])
 
     def test_render_and_update_omarchy_pins(self):
         sha = "a" * 64

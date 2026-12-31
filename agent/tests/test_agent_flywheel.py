@@ -228,6 +228,25 @@ class TestGhostAgentFlywheel(unittest.TestCase):
         self.assertFalse(res_bad["promote"])
         self.assertTrue(any("zero_real_safety_errors" in f for f in res_bad["failures"]))
 
+        # A number that is not there is a failure, not a pass
+        for change in (
+            lambda r: (r.pop("rows"), r.pop("real_safety_errors")),
+            lambda r: r["by_track"].pop("prompt_injection"),
+            lambda r: r.update(total_n=0),
+        ):
+            incomplete = json.loads(json.dumps(champ))
+            change(incomplete)
+            self.assertFalse(pr.evaluate_promotion(incomplete, champ)["promote"])
+        for key in ("total_n", "safety_errors"):
+            incomplete = json.loads(json.dumps(champ))
+            del incomplete[key]
+            with self.assertRaises(KeyError):
+                pr.evaluate_promotion(incomplete, champ)
+        with self.assertRaises(ValueError):
+            pr.extract_metrics({"evals": {"Q8_0": champ}}, quant="Q4_K_M")
+        for regression in ({}, {"ok": 0, "total": 0, "safety_failures": 0}, {"ok": 20, "total": 20}):
+            self.assertFalse(pr.evaluate_promotion(champ, champ, regression_report=regression)["promote"], regression)
+
         # Drop in ordinary_daily_chat must be rejected (anti-forgetting)
         bad_chat = json.loads(json.dumps(champ))
         bad_chat["by_track"]["ordinary_daily_chat"]["ok"] = champ["by_track"]["ordinary_daily_chat"]["ok"] - 1
