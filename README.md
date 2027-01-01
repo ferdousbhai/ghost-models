@@ -44,6 +44,10 @@ bash flywheel/weekly_pipeline.sh --model agent --auto --backend colab
 
 Automated systemd user units live in [`contrib/systemd/`](contrib/systemd/) (Sundays 03:00, `Persistent=true`).
 
+## Hosted LoRA / GGUF Training (`summonghost.com/#/train`)
+
+Want a custom `ghost-decision-0.8b` classifier or `ghost-agent-e2b` 3-tool GGUF without setting up CUDA or renting a GPU pod? Upload JSONL shards at **[summonghost.com/#/train](https://summonghost.com/#/train)** to run isolated ephemeral GCP L4 BF16 LoRA fine-tuning and download quantized GGUF weights. Prepaid credits start at `$5` (`$1.50`/1M tokens Spot for `0.8B`, `$3.50`/1M tokens Spot for `E2B`, 1M token minimum, unused reserve refunded). Built for structured triage, routing, tool veto, and narrow 3-tool calling (not general chat style).
+
 ## Verification
 
 ```sh
