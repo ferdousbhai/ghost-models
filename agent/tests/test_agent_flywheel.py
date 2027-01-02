@@ -502,6 +502,44 @@ class TestGhostAgentFlywheel(unittest.TestCase):
                 self.assertEqual(rep["local_status"], "start_failed")
                 self.assertEqual(rep["local_error"], "Error: not enough free memory")
 
+    def test_gcp_scripts_require_allow_paid_vm_and_weekly_defaults_to_colab(self):
+        base_env = {k: v for k, v in os.environ.items() if k not in ("ALLOW_PAID_GCP_VM", "RESUME_VM", "GCP_ZONE")}
+        base_env["GCP_PROJECT"] = "test-project-id"
+
+        for name in ("run_gcp_l4.sh", "run_gcp_litert_e2b_spike.sh"):
+            script = AGENT_ROOT / name
+            res = subprocess.run(["bash", str(script)], env=base_env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 2, name)
+            self.assertIn("ALLOW_PAID_GCP_VM=1", res.stderr, name)
+            self.assertIn("run_colab_l4.sh", res.stderr, name)
+            self.assertIn("hard spend caps", res.stderr, name)
+
+            # RESUME_VM bypasses paid-VM-creation guard so rejoin/cleanup still works.
+            res_resume = subprocess.run(
+                ["bash", str(script)],
+                env=dict(base_env, RESUME_VM="ghost-agent-existing"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_resume.returncode, 2, name)
+            self.assertIn("RESUME_VM needs GCP_ZONE", res_resume.stderr, name)
+            self.assertNotIn("ALLOW_PAID_GCP_VM=1", res_resume.stderr, name)
+
+        # Weekly pipelines default to Colab (--auth=adc) and refuse --backend gcp without opt-in.
+        agent_weekly = AGENT_ROOT / "flywheel" / "weekly_pipeline.sh"
+        root_weekly = AGENT_ROOT.parent / "flywheel" / "weekly_pipeline.sh"
+        self.assertIn('BACKEND="colab"', agent_weekly.read_text(encoding="utf-8"))
+        self.assertIn("--auth=adc", (AGENT_ROOT / "run_colab_l4.sh").read_text(encoding="utf-8"))
+
+        for cmd in (
+            ["bash", str(agent_weekly), "--auto", "--backend", "gcp"],
+            ["bash", str(root_weekly), "--model", "agent", "--auto", "--backend", "gcp"],
+            ["bash", str(root_weekly), "--model", "all", "--auto", "--backend", "gcp"],
+        ):
+            res = subprocess.run(cmd, env=base_env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 2, cmd)
+            self.assertIn("ALLOW_PAID_GCP_VM=1", res.stderr, cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

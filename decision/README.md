@@ -94,11 +94,14 @@ Pass `--no-cache` when re-distilling against an updated teacher model sharing th
 ### 4. Fine-tune, calibrate, and export Q8_0 GGUF
 
 ```sh
-# Ephemeral GCP L4 end-to-end (Spot -> Standard fallback, auto-deletes VM+disk):
-GCP_PROJECT=<your-gcp-project> bash run_gcp_l4.sh data_v3
+# Default — Colab Ultra L4 end-to-end (--auth=adc, detached job, 4m heartbeat, resumable Range download):
+bash run_colab_l4.sh data_v3
 
-# Colab L4 end-to-end (detached job, 4m heartbeat, resumable Range download):
-bash run_colab_l4.sh
+# Optional paid Postpay GCP L4 (Spot -> Standard fallback, auto-deletes VM+disk;
+# requires ALLOW_PAID_GCP_VM=1 because Compute Engine is not covered by Google Cloud hard spend caps):
+ALLOW_PAID_GCP_VM=1 GCP_PROJECT=<your-gcp-project> bash run_gcp_l4.sh data_v3
+# Rejoin / clean up an existing VM without ALLOW_PAID_GCP_VM=1:
+RESUME_VM=<name> GCP_ZONE=<zone> GCP_PROJECT=<your-gcp-project> bash run_gcp_l4.sh
 
 # Or directly on a local CUDA machine:
 python3 train.py --work-dir . --data-dir ./data_v3 --out-dir ./out

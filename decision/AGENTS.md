@@ -27,7 +27,7 @@ Dataset, Neon / Google teacher distillation, BF16 LoRA fine-tuning, 250-case `/v
 | `train.py` | BF16 LoRA trainer (`labqoat/qev-0.8b`), sliced `lm_head`, dynamic token-budget right-padded batching, dual template mix, separate per-type temperature calibration, GGUF `Q8_0` export |
 | `ghost_decision_eval.py`, `lanes_eval.py`, `ghost_triage_eval.py`, `ghost_systemone_eval.py`, `tool_veto_eval.py` | 250-case held-out `/v1/systemone` eval harness (`ambient_v2` 60, `relevance` 20, `general` 20, `lanes60` 60, legacy `eval40` 40, `tool_veto50` 50) |
 | `probe_google_teacher.py` | A/B prompt-audit harness against `google/gemini-decision-2` |
-| `run_colab_l4.sh`, `run_gcp_l4.sh`, `colab_stream_download.py` | Detached Colab L4 / ephemeral GCP L4 runners with stateless monitoring, 4m Colab kernel heartbeat, and resumable Range download |
+| `run_colab_l4.sh`, `run_gcp_l4.sh`, `colab_stream_download.py` | Default Colab Ultra L4 (`--auth=adc`, 4m heartbeat, resumable Range download) and opt-in paid GCP L4 (`ALLOW_PAID_GCP_VM=1` required to create a Postpay VM; `RESUME_VM=...` works for rejoin/cleanup) |
 | `flywheel/mine_and_anonymize.py` | Audit log miner, deterministic PII scrubber, 5-gram zero-overlap guard, Neon synthetic-twin validator/merger, `K`-run committee averaging, entropy floor, C3 soft-mix |
 | `flywheel/weekly_benchmark.py` | Weekly 200-case head-to-head benchmark (`local ghost-decision-0.8b` vs `google/gemini-decision-2`) + live `for-you`/`ghost` shadow audit + mode-`0600` history & retrain trigger |
 | `flywheel/neon_teacher.py` | Neon-as-Teacher CLI (`agy --model gemini-4-neon-xhigh --print`) authoring zero-PII synthetic twins + `K=3` calibrated soft-label committee validated via `merge_synthetic_twins` |

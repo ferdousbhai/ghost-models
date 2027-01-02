@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -276,6 +277,32 @@ class TestNeonTeacher(unittest.TestCase):
             self.assertEqual(payload["stats"]["shadow_disagreements"], 1)
             self.assertEqual(payload["archetypes"][0]["cluster"], "ambient:Travels:shadow_block_vs_handle:block")
             self.assertNotIn("alice@private.org", prompt_p.read_text(encoding="utf-8"))
+
+
+class TestGcpPaidVmGuardAndColabDefault(unittest.TestCase):
+    def test_run_gcp_l4_refuses_without_explicit_opt_in_and_allows_resume_vm(self):
+        script = REPO_ROOT / "run_gcp_l4.sh"
+        env = {k: v for k, v in os.environ.items() if k not in ("ALLOW_PAID_GCP_VM", "RESUME_VM", "GCP_ZONE")}
+        env["GCP_PROJECT"] = "test-project-id"
+        res = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("ALLOW_PAID_GCP_VM=1", res.stderr)
+        self.assertIn("run_colab_l4.sh", res.stderr)
+        self.assertIn("hard spend caps", res.stderr)
+
+        # RESUME_VM bypasses the paid-VM-creation guard so rejoin/cleanup still works.
+        env_resume = dict(env, RESUME_VM="ghost-decision-existing")
+        res_resume = subprocess.run(["bash", str(script)], env=env_resume, capture_output=True, text=True)
+        self.assertEqual(res_resume.returncode, 2)
+        self.assertIn("RESUME_VM needs GCP_ZONE", res_resume.stderr)
+        self.assertNotIn("ALLOW_PAID_GCP_VM=1", res_resume.stderr)
+
+    def test_weekly_pipeline_uses_colab_adc_only(self):
+        weekly = (REPO_ROOT / "flywheel" / "weekly_pipeline.sh").read_text(encoding="utf-8")
+        self.assertIn("./run_colab_l4.sh", weekly)
+        self.assertNotIn("run_gcp_l4.sh", weekly)
+        colab_sh = (REPO_ROOT / "run_colab_l4.sh").read_text(encoding="utf-8")
+        self.assertIn("--auth=adc", colab_sh)
 
 
 if __name__ == "__main__":

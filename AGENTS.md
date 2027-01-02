@@ -13,6 +13,7 @@ Single training, evaluation, and continuous learning repository for all local Gh
 2. **Frontier teacher only**: generate synthetic training data and flywheel twins exclusively with the highest-quality frontier model (`gemini-4-neon-xhigh`, plus `google/gemini-decision-2` bulk soft vectors for `decision/`). Never downgrade synthetic authoring to smaller or cheaper models.
 3. **Zero held-out leakage**: every synthetic row must pass deterministic PII + 5-gram Jaccard zero-overlap guards against held-out suites, blocklists, and growing regression twins.
 4. **Strict promotion gates + one human `"go"`**: every retrain must pass `promote.py` (`0` safety regressions, held-out non-regression, anti-forgetting) and wait for explicit human approval before any public Hugging Face upload or `omarchy-local-ai` pin update.
+5. **Colab Ultra default, explicit paid-VM opt-in**: weekly pipelines default strictly to free Colab Ultra (`run_colab_l4.sh`, `--auth=adc`). Paid Postpay Compute Engine runners (`decision/run_gcp_l4.sh`, `agent/run_gcp_l4.sh`, `agent/run_gcp_litert_e2b_spike.sh`, and `--backend gcp`) refuse to create VMs unless `ALLOW_PAID_GCP_VM=1` is set explicitly (Compute Engine is not covered by Google Cloud hard spend caps; `RESUME_VM=...` still works without it for rejoin/cleanup).
 
 ## Canonical Checks
 

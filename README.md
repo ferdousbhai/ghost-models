@@ -28,7 +28,7 @@ Both models share the same privacy-preserving continuous learning loop under `fl
 2. **Data-gated trigger**: skips GPU training during quiet weeks when models stay healthy and overrides/failures stay below threshold.
 3. **Deterministic PII scrub & archetype mining**: strips home paths, secrets, emails, phones, IPs, accounts, OTPs, and optional personal blocklist terms (`0600` local state only; never committed).
 4. **Frontier Neon-as-Teacher synthetic twins**: calls frontier Neon (`gemini-4-neon-xhigh`, never downgraded) on scrubbed zero-PII archetypes and aggregate track gaps only, then enforces schema, zero-PII, and 5-gram zero-overlap guards and splits 80% train / 20% growing regression.
-5. **Detached L4 BF16 LoRA training & promotion gate**: trains on Colab L4 or ephemeral GCP L4, gates against `decision/champion_eval_report.json` or `agent/champion_e2b_eval_report.json` (`promote.py`), and surfaces a `for-you add` card behind one human `"go"` gate before any Hugging Face upload or live weight swap.
+5. **Detached L4 BF16 LoRA training & promotion gate**: defaults strictly to free Colab Ultra (`run_colab_l4.sh`, `--auth=adc`) so Compute Engine never spins up accidentally; optional paid Postpay GCP Compute Engine runners (`run_gcp_l4.sh` / `--backend gcp`) refuse to create VMs without explicit `ALLOW_PAID_GCP_VM=1` (Compute Engine is not covered by Google Cloud hard spend caps; `RESUME_VM=...` still works for rejoin/cleanup). Candidates gate against `decision/champion_eval_report.json` or `agent/champion_e2b_eval_report.json` (`promote.py`) and surface a `for-you add` card behind one human `"go"` gate before any Hugging Face upload or live weight swap.
 
 ```sh
 # Run both weekly flywheels (data-gated):
@@ -37,9 +37,9 @@ bash flywheel/weekly_pipeline.sh --model all --auto --start-if-stopped
 # Benchmark only (no GPU training):
 bash flywheel/weekly_pipeline.sh --model all --benchmark-only
 
-# Target a single model:
+# Target a single model (Colab Ultra is the strict default for both):
 bash flywheel/weekly_pipeline.sh --model decision --auto
-bash flywheel/weekly_pipeline.sh --model agent --auto --backend colab
+bash flywheel/weekly_pipeline.sh --model agent --auto
 ```
 
 Automated systemd user units live in [`contrib/systemd/`](contrib/systemd/) (Sundays 03:00, `Persistent=true`).

@@ -6,8 +6,8 @@
 # `gcloud scp`, and deletes the VM + boot disk automatically on exit.
 #
 # Usage:
-#   GCP_PROJECT=<project-id> bash run_gcp_l4.sh [data_dir]
-#   RESUME_VM=<name> GCP_ZONE=<zone> GCP_PROJECT=<project-id> bash run_gcp_l4.sh   # rejoin a run
+#   ALLOW_PAID_GCP_VM=1 GCP_PROJECT=<project-id> bash run_gcp_l4.sh [data_dir]
+#   RESUME_VM=<name> GCP_ZONE=<zone> GCP_PROJECT=<project-id> bash run_gcp_l4.sh   # rejoin/clean up
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -15,13 +15,24 @@ DATA_DIR="${1:-$SCRIPT_DIR/data_v3}"
 OUT="${OUT_DIR:-$SCRIPT_DIR/out/gcp}"
 EPOCHS="${EPOCHS:-3}"
 
+RESUME_VM="${RESUME_VM:-}"
+if [[ -z "$RESUME_VM" && "${ALLOW_PAID_GCP_VM:-0}" != "1" ]]; then
+  cat >&2 <<'EOF'
+Refusing to create a paid Postpay Compute Engine VM without ALLOW_PAID_GCP_VM=1.
+Compute Engine is billed postpay and is not covered by Google Cloud hard spend caps.
+Use free Colab Ultra instead: bash run_colab_l4.sh [data_dir]
+To override intentionally: ALLOW_PAID_GCP_VM=1 GCP_PROJECT=<project-id> bash run_gcp_l4.sh [data_dir]
+To rejoin/clean up an existing VM: RESUME_VM=<name> GCP_ZONE=<zone> GCP_PROJECT=<project-id> bash run_gcp_l4.sh
+EOF
+  exit 2
+fi
+
 GCP_PROJECT="${GCP_PROJECT:-$(gcloud config get-value project 2>/dev/null || true)}"
 GCP_ZONE="${GCP_ZONE:-}"
 GCP_ZONES="${GCP_ZONES:-asia-southeast1-c,asia-southeast1-b,asia-southeast1-a,asia-northeast1-a,asia-northeast1-c,us-west1-a,us-east1-c,us-central1-b}"
 GCP_PROVISIONING="${GCP_MODEL:-SPOT}"
 GCP_MACHINE_TYPE="${GCP_MACHINE_TYPE:-g2-standard-12}"
 GCP_IMAGE_FAMILY="${GCP_IMAGE_FAMILY:-pytorch-2-9-cu129-ubuntu-2404-nvidia-580}"
-RESUME_VM="${RESUME_VM:-}"
 VM_NAME="${RESUME_VM:-ghost-decision-$(date -u +%Y%m%d%H%M%S)}"
 ACTIVE_ZONE=""
 
@@ -39,10 +50,12 @@ SCP_FLAGS=(
 )
 
 [[ -n "$GCP_PROJECT" ]] || { echo "Set GCP_PROJECT=<your-gcp-project>" >&2; exit 2; }
-[[ -s "$DATA_DIR/train.jsonl" && -s "$DATA_DIR/val.jsonl" ]] || {
-  echo "Missing $DATA_DIR/train.jsonl or val.jsonl. Run build_dataset.py + build_lanes_and_merge.py first." >&2
-  exit 1
-}
+if [[ -z "$RESUME_VM" ]]; then
+  [[ -s "$DATA_DIR/train.jsonl" && -s "$DATA_DIR/val.jsonl" ]] || {
+    echo "Missing $DATA_DIR/train.jsonl or val.jsonl. Run build_dataset.py + build_lanes_and_merge.py first." >&2
+    exit 1
+  }
+fi
 
 mkdir -p "$OUT"
 

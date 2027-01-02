@@ -5,6 +5,7 @@
 #   agent/flywheel/weekly_pipeline.sh [--auto | --benchmark-only | --force-train] [--dry-run] [--start-if-stopped] [--backend colab|gcp]
 #
 # Safety invariants:
+# - Default GPU backend is Colab Ultra (`run_colab_l4.sh`, `--auth=adc`). Passing `--backend gcp` requires explicit `ALLOW_PAID_GCP_VM=1`.
 # - Local inference stays untouched unless `--start-if-stopped` is explicitly passed (which stops after eval to keep 0 idle RAM).
 # - Raw local logs are read-only; scrubbed outputs stay mode 0600 under ~/.local/state/ghost-models/agent/ (never in git).
 # - Frontier Neon (`gemini-4-neon-xhigh`) receives ONLY scrubbed zero-PII failure archetypes + aggregate weak tracks.
@@ -40,6 +41,11 @@ case "$BACKEND" in
   colab|gcp) ;;
   *) echo "Unknown --backend value: $BACKEND (expected colab|gcp)" >&2; exit 2 ;;
 esac
+
+if [[ "$BACKEND" == "gcp" && "$MODE" != "benchmark-only" && "${ALLOW_PAID_GCP_VM:-0}" != "1" ]]; then
+  echo "Refusing --backend gcp without ALLOW_PAID_GCP_VM=1 (Compute Engine is billed postpay and not covered by Google Cloud hard spend caps; omit --backend to use free Colab Ultra via run_colab_l4.sh)." >&2
+  exit 2
+fi
 
 STATE_PARENT="${XDG_STATE_HOME:-$HOME/.local/state}/ghost-models"
 STATE_ROOT="$STATE_PARENT/agent"

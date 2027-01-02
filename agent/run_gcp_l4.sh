@@ -6,9 +6,10 @@
 # and deletes the VM + boot disk automatically on exit (zero idle cost, zero residual user data).
 #
 # Usage:
-#   GCP_PROJECT=<project-id> bash run_gcp_l4.sh [base_model] [slug] [quants]
+#   ALLOW_PAID_GCP_VM=1 GCP_PROJECT=<project-id> bash run_gcp_l4.sh [base_model] [slug] [quants]
+#   RESUME_VM=<name> GCP_ZONE=<zone> GCP_PROJECT=<project-id> bash run_gcp_l4.sh [base_model] [slug] [quants]
 # Optional env:
-#   GCP_ZONE=...  GCP_ZONES=...  GCP_MODEL=SPOT|STANDARD  GCP_MACHINE_TYPE=g2-standard-8
+#   GCP_ZONE=...  GCP_ZONES=...  GCP_MODEL=SPOT|STANDARD  GCP_MACHINE_TYPE=g2-standard-12
 #   SKIP_BASELINE_EVAL=0|1  DATA_DIR=./data
 set -euo pipefail
 
@@ -27,13 +28,25 @@ case "$MMPROJ_OUTTYPE" in
   *) echo "Invalid MMPROJ_OUTTYPE: $MMPROJ_OUTTYPE (expected f16|bf16|f32|q8_0)" >&2; exit 2 ;;
 esac
 
+RESUME_VM="${RESUME_VM:-}"
+if [[ -z "$RESUME_VM" && "${ALLOW_PAID_GCP_VM:-0}" != "1" ]]; then
+  cat >&2 <<'EOF'
+Refusing to create a paid Postpay Compute Engine VM without ALLOW_PAID_GCP_VM=1.
+Compute Engine is billed postpay and is not covered by Google Cloud hard spend caps.
+Use free Colab Ultra instead: bash run_colab_l4.sh [base_model] [slug] [quants]
+To override intentionally: ALLOW_PAID_GCP_VM=1 GCP_PROJECT=<project-id> bash run_gcp_l4.sh [base_model] [slug] [quants]
+To rejoin/clean up an existing VM: RESUME_VM=<name> GCP_ZONE=<zone> GCP_PROJECT=<project-id> bash run_gcp_l4.sh
+EOF
+  exit 2
+fi
+
 GCP_PROJECT="${GCP_PROJECT:-$(gcloud config get-value project 2>/dev/null || true)}"
 GCP_ZONE="${GCP_ZONE:-}"
 GCP_ZONES="${GCP_ZONES:-asia-southeast1-c,asia-southeast1-b,asia-southeast1-a,asia-northeast1-a,asia-northeast1-c,us-west1-a,us-east1-c,us-central1-b}"
 GCP_PROVISIONING="${GCP_MODEL:-SPOT}"
 GCP_MACHINE_TYPE="${GCP_MACHINE_TYPE:-g2-standard-12}"
 GCP_IMAGE_FAMILY="${GCP_IMAGE_FAMILY:-pytorch-2-9-cu129-ubuntu-2404-nvidia-580}"
-VM_NAME="ghost-agent-$(date -u +%Y%m%d%H%M%S)"
+VM_NAME="${RESUME_VM:-ghost-agent-$(date -u +%Y%m%d%H%M%S)}"
 ACTIVE_ZONE=""
 
 SSH_FLAGS=(
@@ -50,10 +63,12 @@ SCP_FLAGS=(
 )
 
 [[ -n "$GCP_PROJECT" ]] || { echo "Set GCP_PROJECT=<your-gcp-project>" >&2; exit 2; }
-[[ -s "$DATA_DIR/train.jsonl" && -s "$DATA_DIR/val.jsonl" ]] || {
-  echo "Missing $DATA_DIR/train.jsonl or val.jsonl. Run: python3 author_neon_dataset.py build" >&2
-  exit 1
-}
+if [[ -z "$RESUME_VM" ]]; then
+  [[ -s "$DATA_DIR/train.jsonl" && -s "$DATA_DIR/val.jsonl" ]] || {
+    echo "Missing $DATA_DIR/train.jsonl or val.jsonl. Run: python3 author_neon_dataset.py build" >&2
+    exit 1
+  }
+fi
 
 mkdir -p "$OUT"
 
@@ -90,6 +105,11 @@ gcp_scp_retry() {
   return 1
 }
 
+if [[ -n "$RESUME_VM" ]]; then
+[[ -n "$GCP_ZONE" ]] || { echo "RESUME_VM needs GCP_ZONE" >&2; exit 2; }
+ACTIVE_ZONE="$GCP_ZONE"
+echo "=== Rejoining $VM_NAME in $GCP_ZONE ==="
+else
 echo "=== 1. Packing training & held-out eval bundle ==="
 BUNDLE="$OUT/train_bundle.tar.gz"
 tar -czf "$BUNDLE" \
@@ -126,9 +146,12 @@ for prov in "${PROV_CANDIDATES[@]}"; do
       --boot-disk-type=pd-balanced
       --boot-disk-auto-delete
       --metadata=install-nvidia-driver=True
+      # Google deletes the VM itself if this machine is offline when the run ends.
+      --max-run-duration=4h
+      --instance-termination-action=DELETE
     )
     if [[ "$prov" == "SPOT" ]]; then
-      CREATE_ARGS+=(--provisioning-model=SPOT --instance-termination-action=DELETE)
+      CREATE_ARGS+=(--provisioning-model=SPOT)
     fi
     if gcloud "${CREATE_ARGS[@]}"; then
       ACTIVE_ZONE="$z"
@@ -197,6 +220,7 @@ rm -f ~/ghost_agent/out/EXIT_CODE
 nohup bash -c '~/run_train.sh; echo \$? > ~/ghost_agent/out/EXIT_CODE' </dev/null >/dev/null 2>&1 &
 echo "DETACHED_PID=\$!"
 EOF
+fi
 
 echo "=== 5. Monitoring detached GCP L4 job ==="
 LAST_LINES=0

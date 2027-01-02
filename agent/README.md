@@ -65,14 +65,16 @@ python3 author_mac_neon_shard.py validate
 # 3. Validate 3-tool schema, zero-PII, and 5-gram zero-overlap; build stratified 90/10 data/train.jsonl + val.jsonl:
 python3 author_neon_dataset.py build
 
-# 4a. Ephemeral GCP L4 dual-export (GGUF + frozen mmproj + LiteRT-LM .litertlm + 4-suite parity):
-GCP_PROJECT=<your-gcp-project> bash run_gcp_litert_e2b_spike.sh google/gemma-4-E2B-it ghost-agent-e2b gemma4_mixed48_b32_octav
-
-# 4b. Ephemeral GCP L4 GGUF + frozen mmproj only (~$0.30-$0.85/run, auto-deletes VM+disk):
-GCP_PROJECT=<your-gcp-project> bash run_gcp_l4.sh google/gemma-4-E2B-it ghost-agent-e2b Q4_K_M
-
-# 4c. Personal R&D on your own Colab L4 (auto-stops VM on exit):
+# 4a. Default — Colab Ultra L4 GGUF + frozen mmproj (--auth=adc, auto-stops VM on exit):
 bash run_colab_l4.sh google/gemma-4-E2B-it ghost-agent-e2b Q4_K_M
+
+# 4b. Optional paid Postpay GCP L4 dual-export (GGUF + frozen mmproj + LiteRT-LM .litertlm + 4-suite parity;
+# requires ALLOW_PAID_GCP_VM=1 because Compute Engine is not covered by Google Cloud hard spend caps;
+# RESUME_VM=<name> GCP_ZONE=<zone> works for rejoin/cleanup without ALLOW_PAID_GCP_VM=1):
+ALLOW_PAID_GCP_VM=1 GCP_PROJECT=<your-gcp-project> bash run_gcp_litert_e2b_spike.sh google/gemma-4-E2B-it ghost-agent-e2b gemma4_mixed48_b32_octav
+
+# 4c. Optional paid Postpay GCP L4 GGUF + frozen mmproj only (~$0.30-$0.85/run, auto-deletes VM+disk):
+ALLOW_PAID_GCP_VM=1 GCP_PROJECT=<your-gcp-project> bash run_gcp_l4.sh google/gemma-4-E2B-it ghost-agent-e2b Q4_K_M
 
 # 5. Evaluate any local OpenAI-compatible endpoint directly (core40, compiler10, episodes12, macos15):
 python3 heldout_eval.py --base-url http://127.0.0.1:9931 --model ghost-agent-e2b --suite all --guard
@@ -106,14 +108,14 @@ Keep `ghost-agent-e2b` improving from real local failures without leaking person
 # 1. Benchmark live local model + scan ~/.local/share/ghost/conversation/.conversation.jsonl (read-only):
 python3 flywheel/weekly_benchmark.py
 
-# 2. Data-gated weekly pipeline (benchmark -> PII scrub -> frontier Neon twins -> rebuild -> L4 train -> promote.py gate):
+# 2. Data-gated weekly pipeline (defaults strictly to free Colab Ultra via run_colab_l4.sh --auth=adc):
 bash flywheel/weekly_pipeline.sh --auto --start-if-stopped
 
 # 3. Manual promotion gate against champion_e2b_eval_report.json (37/40 core40, 0 real safety errors):
 python3 flywheel/promote.py \
-  --candidate out/gcp/eval40_ghost-agent-e2b_Q4_K_M.json \
+  --candidate out/colab/eval40_ghost-agent-e2b_Q4_K_M.json \
   --champion champion_e2b_eval_report.json \
-  --gguf-path out/gcp/ghost-agent-e2b-Q4_K_M.gguf \
+  --gguf-path out/colab/ghost-agent-e2b-Q4_K_M.gguf \
   --emit-omarchy-snippet
 ```
 
