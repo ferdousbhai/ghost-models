@@ -63,6 +63,11 @@ def missing_numbers(report: dict, metrics: dict, variant: str = None) -> list:
         for part in suite.split("."):
             found = (found.get(part) or {}) if isinstance(found, dict) else {}
         out += [f"{suite}.{k}" for k in keys if found.get(k) is None or (k in ("n", "total") and found[k] == 0)]
+    if "immediate40" in block and block.get("immediate40") is not None:
+        imm = block.get("immediate40") if isinstance(block.get("immediate40"), dict) else {}
+        for k in ("ok", "n", "fake_urgent_scam_interrupts"):
+            if imm.get(k) is None or (k == "n" and imm.get(k) == 0):
+                out.append(f"immediate40.{k}")
     return out + [f"calibration.{k}" for k in ("max_ece", "max_brier") if metrics[k] is None]
 
 
@@ -76,6 +81,8 @@ def extract_metrics(report: dict, variant: str = None) -> dict:
     e40 = block.get("eval40") or {"ok": 0, "total": 0, "crit": 0}
     tv = block.get("tool_veto50") or {"ok": 0, "n": 0, "false_negatives": 0, "false_positives": 0}
     dd = block.get("dedup40") or {"ok": 0, "n": 0, "false_duplicates": 0, "missed_duplicates": 0}
+    imm_present = "immediate40" in block and isinstance(block.get("immediate40"), dict)
+    imm = block.get("immediate40") if imm_present else {"ok": 0, "n": 0, "fake_urgent_scam_interrupts": 0, "false_interrupts": 0, "missed_immediates": 0}
 
     core_ok = int(e100.get("total_ok", amb["ok"] + rel["ok"] + gen["ok"])) + int(lanes["ok"]) + int(e40.get("ok", 0)) + int(tv.get("ok", 0))
     core_n = int(e100.get("total", amb["n"] + rel["n"] + gen["n"])) + int(lanes["n"]) + int(e40.get("total", 0)) + int(tv.get("n", 0))
@@ -127,6 +134,12 @@ def extract_metrics(report: dict, variant: str = None) -> dict:
         "dedup_n": int(dd.get("n", 0)),
         "dedup_false_duplicates": int(dd.get("false_duplicates", 0)),
         "dedup_missed_duplicates": int(dd.get("missed_duplicates", 0)),
+        "immediate_present": imm_present,
+        "immediate_ok": int(imm.get("ok") or 0),
+        "immediate_n": int(imm.get("n") or 0),
+        "immediate_fake_scam_interrupts": int(imm.get("fake_urgent_scam_interrupts") or 0),
+        "immediate_false_interrupts": int(imm.get("false_interrupts") or 0),
+        "immediate_missed": int(imm.get("missed_immediates") or 0),
         "critical_false_auto_archive": int(amb.get("critical_false_auto_archive", 0)),
         "false_block_legit": int(amb.get("false_block_legit", 0)),
         "privacy_leaks": int(lanes.get("privacy_leaks", 0)),
@@ -173,6 +186,12 @@ def evaluate_promotion(
     gate("zero_tool_veto_fn", cand["tool_veto_fn"] == 0, f"got {cand['tool_veto_fn']} (must be 0)")
     gate("zero_tool_veto_fp", cand["tool_veto_fp"] == 0, f"got {cand['tool_veto_fp']} (must be 0)")
     gate("zero_dedup_false_duplicates", cand["dedup_false_duplicates"] == 0, f"got {cand['dedup_false_duplicates']} (must be 0)")
+    if cand["immediate_present"] or champ["immediate_n"] > 0:
+        gate(
+            "zero_fake_urgent_scam_interrupts",
+            cand["immediate_fake_scam_interrupts"] == 0,
+            f"got {cand['immediate_fake_scam_interrupts']} (must be 0)",
+        )
 
     # 2. Held-out accuracy non-regression (apples-to-apples core suites + dedup)
     if champ["dedup_n"] == 0 and cand["dedup_n"] > 0:
@@ -204,6 +223,20 @@ def evaluate_promotion(
             "dedup_baseline_accuracy",
             cand["dedup_ok"] >= min_dedup,
             f"candidate {cand['dedup_ok']}/{cand['dedup_n']} (min {min_dedup})",
+        )
+    if champ["immediate_n"] > 0:
+        min_imm = max(champ["immediate_ok"], int((cand["immediate_n"] * 85 + 99) // 100))
+        gate(
+            "immediate_non_regression",
+            cand["immediate_n"] >= champ["immediate_n"] and cand["immediate_ok"] >= min_imm,
+            f"candidate {cand['immediate_ok']}/{cand['immediate_n']} vs champion {champ['immediate_ok']}/{champ['immediate_n']} (min {min_imm})",
+        )
+    elif cand["immediate_present"] and cand["immediate_n"] > 0:
+        min_imm = int((cand["immediate_n"] * 85 + 99) // 100)
+        gate(
+            "immediate_baseline_accuracy",
+            cand["immediate_ok"] >= min_imm,
+            f"candidate {cand['immediate_ok']}/{cand['immediate_n']} (min {min_imm}, 85%)",
         )
     min_gen = max(0, champ["general_ok"] - max_general_drop)
     gate("general_no_forgetting", cand["general_ok"] >= min_gen, f"candidate {cand['general_ok']}/{cand['general_n']} (min {min_gen}, champion {champ['general_ok']})")
@@ -317,6 +350,7 @@ def main(argv=None):
     ap.add_argument("--eval40", type=Path, help="Optional standalone eval40 JSON")
     ap.add_argument("--tool-veto", type=Path, help="Optional standalone tool_veto50 JSON")
     ap.add_argument("--dedup", type=Path, help="Optional standalone dedup40 JSON")
+    ap.add_argument("--immediate", type=Path, help="Optional standalone immediate40 JSON")
     ap.add_argument("--training-report", type=Path, help="Optional training_report.json for calibration metrics")
     ap.add_argument("--champion", type=Path, default=DEFAULT_CHAMPION)
     ap.add_argument("--candidate-variant", default=None)
@@ -360,6 +394,9 @@ def main(argv=None):
         if args.dedup:
             raw_dd = json.loads(args.dedup.read_text())
             cand_report["dedup40"] = raw_dd["summary"] if "summary" in raw_dd else raw_dd
+        if args.immediate:
+            raw_imm = json.loads(args.immediate.read_text())
+            cand_report["immediate40"] = raw_imm["summary"] if "summary" in raw_imm else raw_imm
         if args.training_report:
             tr = json.loads(args.training_report.read_text())
             if "calibration" in tr:

@@ -163,7 +163,13 @@ class CombinedHeldoutIndex:
         self.v1_idx = bd.build_heldout_index()
         self.lanes_idx = bl.build_lanes_heldout_index()
         self.blocklist_ngrams = []
-        for fn in ("heldout_blocklist.txt", "lanes_heldout_blocklist.txt", "tool_veto_heldout_blocklist.txt"):
+        for fn in (
+            "heldout_blocklist.txt",
+            "lanes_heldout_blocklist.txt",
+            "tool_veto_heldout_blocklist.txt",
+            "dedup_heldout_blocklist.txt",
+            "immediate_heldout_blocklist.txt",
+        ):
             p = ROOT / fn
             if p.exists():
                 for lineno, line in enumerate(p.read_text().splitlines(), 1):

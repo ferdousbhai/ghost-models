@@ -24,12 +24,14 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 
+import build_dataset as bd
 import lanes_eval as le
 import probe_google_teacher as pg
 
 SHARD_DIR = BASE / "raw_shards"
 V1_DIR = BASE / "data_v2"
 V3_DIR = BASE / "data_v3"
+DISTILLED_TARGETS_BUNDLE = bd.DISTILLED_TARGETS_BUNDLE
 
 
 def norm_text(s: str) -> str:
@@ -63,12 +65,19 @@ def build_lanes_heldout_index():
 
 def check_lanes_overlap(row, idx):
     exact_prompts, ng_pool = idx
-    p = norm_text(row["prompt"])
+    prompt_txt = row.get("prompt") or ""
+    if not prompt_txt and isinstance(row.get("state"), str):
+        m = re.search(r"<message>\s*(.*?)\s*</message>", row["state"], flags=re.DOTALL)
+        prompt_txt = m.group(1) if m else row["state"]
+    p = norm_text(prompt_txt)
     if len(p) >= 16 and p in exact_prompts:
         return f"exact_prompt:{p[:40]}"
-    p_ng = ngrams(row["prompt"])
-    cand_txt = " ".join(f"{x.get('first_user','')} {x.get('last_user','')}" for x in (row.get("candidates") or []))
-    full_ng = ngrams(f"{row['prompt']} {cand_txt}")
+    p_ng = ngrams(prompt_txt)
+    if isinstance(row.get("candidates"), list):
+        cand_txt = " ".join(f"{x.get('first_user','')} {x.get('last_user','')}" for x in row["candidates"])
+        full_ng = ngrams(f"{prompt_txt} {cand_txt}")
+    else:
+        full_ng = ngrams(row.get("state", "") if isinstance(row.get("state"), str) else prompt_txt)
     for hid, hp_ng, hf_ng in ng_pool:
         if len(p_ng) >= 4 and jaccard(p_ng, hp_ng) >= 0.55:
             return f"near_prompt({hid})"
@@ -79,24 +88,45 @@ def check_lanes_overlap(row, idx):
 
 def normalize_lanes_targets(raw_targets: dict, questions: dict) -> dict:
     """Normalize pre-labeled lanes targets (e.g. Neon-distilled or owner overrides) into train.py format."""
+    if not isinstance(raw_targets, dict) or not bd.validate_questions_schema(questions):
+        return None
     out = {}
     for qid, q in questions.items():
         raw = raw_targets.get(qid)
         if raw is None:
             return None
-        probs = raw.get("probabilities") if isinstance(raw, dict) and "probabilities" in raw else raw
+        keys = sorted(q["criteria"].keys())
+        probs = raw.get("probabilities") if isinstance(raw, dict) and "probabilities" in raw else None
+        if probs is None and isinstance(raw, dict) and "choice" in raw and isinstance(raw["choice"], str):
+            chosen = raw["choice"]
+            if chosen not in q["criteria"]:
+                return None
+            other = 0.10 / max(1, len(keys) - 1)
+            probs = {k: (0.90 if k == chosen else other) for k in keys}
+        elif probs is None and isinstance(raw, str):
+            if raw not in q["criteria"]:
+                return None
+            other = 0.10 / max(1, len(keys) - 1)
+            probs = {k: (0.90 if k == raw else other) for k in keys}
+        elif probs is None and isinstance(raw, dict):
+            probs = raw
         if not isinstance(probs, dict):
             return None
-        keys = sorted(q["criteria"].keys())
-        vec = [max(1e-6, float(probs.get(k, 0.0))) for k in keys]
+        try:
+            vec = [max(1e-6, float(probs.get(k, 0.0))) for k in keys]
+        except (TypeError, ValueError):
+            return None
         s = sum(vec)
+        if s <= 0:
+            return None
         out[qid] = {k: round(v / s, 6) for k, v in zip(keys, vec)}
     return out
 
 
-def load_extra_lanes_shards(extra_paths, idx, seen):
+def load_extra_lanes_shards(extra_paths, idx, seen, *, override_weight: float = 2.0, half_life_days: float = 90.0, now_ts: float = None):
     """Load pre-labeled or unlabeled `lanes` rows from `--extra-shard` JSONL files.
-    Non-`lanes` rows (`ambient`, `relevance`, `general_replay`) in a combined shard are skipped cleanly.
+    Accepts both `{task:"lanes", prompt, candidates, targets}` and canonical `{track:"lanes", state, questions, targets}`.
+    Non-`lanes` rows (`ambient`, `relevance`, `general_replay`, `custom`) in a combined shard are skipped cleanly.
     """
     rows = []
     dropped = Counter()
@@ -113,13 +143,63 @@ def load_extra_lanes_shards(extra_paths, idx, seen):
             except json.JSONDecodeError:
                 dropped["json_err"] += 1
                 continue
-            task = r.get("task")
-            if task in ("ambient", "relevance", "general_replay", "tool_veto", "dedup"):
+            if not isinstance(r, dict):
+                dropped["json_err"] += 1
+                continue
+            task = r.get("track") or r.get("task")
+            if task is None and "prompt" in r and isinstance(r.get("candidates"), list):
+                task = "lanes"
+            if task in ("ambient", "relevance", "general_replay", "tool_veto", "dedup", "completion", "custom"):
                 dropped["non_lanes_skipped"] += 1
                 continue
-            if task is not None and task != "lanes":
-                dropped["unsupported_extra_task"] += 1
+            if task != "lanes":
+                if task is None and isinstance(r.get("state"), dict):
+                    dropped["non_lanes_skipped"] += 1
+                else:
+                    dropped["unsupported_extra_task"] += 1
                 continue
+
+            is_canonical = (
+                not r.get("prompt")
+                and isinstance(r.get("state"), str)
+                and isinstance(r.get("questions"), dict)
+                and bd.validate_questions_schema(r["questions"])
+            )
+            if is_canonical:
+                state_str = r["state"]
+                qs = r["questions"]
+                dedup_key = ("canonical_lanes", norm_text(state_str))
+                if dedup_key in seen:
+                    dropped["duplicate"] += 1
+                    continue
+                ov = check_lanes_overlap(r, idx)
+                if ov:
+                    dropped["heldout_overlap"] += 1
+                    print(f"[OVERLAP DROP] {r.get('id')} ({sf.name}:{lineno}) -> {ov}")
+                    continue
+                pre_targets = r.get("targets")
+                norm_targets = normalize_lanes_targets(pre_targets, qs) if isinstance(pre_targets, dict) else None
+                if pre_targets is not None and norm_targets is None:
+                    dropped["invalid_pre_targets"] += 1
+                    continue
+                seen.add(dedup_key)
+                r = dict(r)
+                decay = bd.compute_time_decay(r, now_ts=now_ts, half_life_days=half_life_days)
+                base_w = float(r["repeat_weight"]) if r.get("repeat_weight") is not None else float(override_weight)
+                r.setdefault("id", f"extra-lanes-{len(rows)+1:04d}")
+                r.setdefault("archetype", r.get("label_source") or "lanes_extra")
+                r.setdefault("label_source", "owner_override")
+                r["_state_str"] = state_str
+                r["_questions"] = qs
+                r["targets"] = norm_targets
+                r["shard"] = sf.name
+                r["is_extra"] = True
+                r["decay_factor"] = round(decay, 6)
+                r["repeat_weight"] = round(max(1e-4, base_w * decay), 6)
+                r["_ts"] = bd.parse_row_timestamp(r)
+                rows.append(r)
+                continue
+
             if not r.get("prompt") or not isinstance(r.get("candidates"), list):
                 dropped["bad_schema"] += 1
                 continue
@@ -147,6 +227,7 @@ def load_extra_lanes_shards(extra_paths, idx, seen):
             if pre_targets is not None and norm_targets is None:
                 dropped["invalid_pre_targets"] += 1
                 continue
+            r = dict(r)
             if norm_targets is not None:
                 if "lane" in norm_targets and r.get("expected_lane") is None:
                     r["expected_lane"] = max(norm_targets["lane"], key=norm_targets["lane"].get)
@@ -161,20 +242,33 @@ def load_extra_lanes_shards(extra_paths, idx, seen):
                 continue
 
             seen.add(dedup_key)
-            r = dict(r)
+            decay = bd.compute_time_decay(r, now_ts=now_ts, half_life_days=half_life_days)
+            base_w = float(r["repeat_weight"]) if r.get("repeat_weight") is not None else float(override_weight)
             r.setdefault("id", f"extra-lanes-{len(rows)+1:04d}")
             r.setdefault("archetype", r.get("label_source") or "lanes_extra")
-            r.setdefault("label_source", "extra")
+            r.setdefault("label_source", "owner_override")
             r["_state_str"] = state_str
             r["_questions"] = qs
             r["targets"] = norm_targets
             r["shard"] = sf.name
+            r["is_extra"] = True
+            r["decay_factor"] = round(decay, 6)
+            r["repeat_weight"] = round(max(1e-4, base_w * decay), 6)
+            r["_ts"] = bd.parse_row_timestamp(r)
             rows.append(r)
     print(f"\n=== EXTRA LANES SHARDS LOADED: {len(rows)} kept | DROPPED: {dict(dropped)} ===")
     return rows
 
 
-def load_and_validate_lanes_shards(shards_dir: Path = SHARD_DIR, skip_base: bool = False, extra_shards=()):
+def load_and_validate_lanes_shards(
+    shards_dir: Path = SHARD_DIR,
+    skip_base: bool = False,
+    extra_shards=(),
+    *,
+    override_weight: float = 2.0,
+    half_life_days: float = 90.0,
+    now_ts: float = None,
+):
     shard_files = [] if skip_base else [
         shards_dir / "shard_lanes_continue_new.jsonl",
         shards_dir / "shard_lanes_route_privacy.jsonl",
@@ -247,7 +341,16 @@ def load_and_validate_lanes_shards(shards_dir: Path = SHARD_DIR, skip_base: bool
         print(f"  {k:<36} {v:4d} kept")
     print(f"  TOTAL KEPT: {len(rows)} | DROPPED: {dict(dropped)}")
     if extra_shards:
-        rows.extend(load_extra_lanes_shards(extra_shards, idx, seen))
+        rows.extend(
+            load_extra_lanes_shards(
+                extra_shards,
+                idx,
+                seen,
+                override_weight=override_weight,
+                half_life_days=half_life_days,
+                now_ts=now_ts,
+            )
+        )
     return rows
 
 
@@ -348,9 +451,33 @@ def distill_lanes(rows, cache_path: Path, max_workers: int = 16, teacher_model: 
     return labeled
 
 
+def attach_offline_distilled_lanes(rows, bundle_path: Path = DISTILLED_TARGETS_BUNDLE):
+    """Attach pre-distilled lanes targets from tracked `distilled_targets_v3.json.gz` with zero API keys."""
+    bundle = bd.load_distilled_targets_bundle(bundle_path)
+    labeled = []
+    missing_ids = []
+    for r in rows:
+        if r.get("targets") is not None:
+            labeled.append(r)
+            continue
+        tgt = bundle.get(r["id"])
+        if tgt is not None:
+            r["targets"] = tgt
+            labeled.append(r)
+        else:
+            missing_ids.append(r["id"])
+    if missing_ids:
+        raise RuntimeError(
+            f"Offline distilled lanes mode requires targets for every row; missing {len(missing_ids)} IDs (sample: {missing_ids[:5]})"
+        )
+    print(f"\n=== LANES STAGE 2: OFFLINE DISTILLED TARGETS ({bundle_path.name}) ===")
+    print(f"  Attached pre-distilled targets to {len(labeled)}/{len(rows)} rows ($0.00 API cost, 0 keys required)")
+    return labeled
+
+
 def audit_lanes_row(r):
     """Flag teacher disagreement with author intent / privacy invariants."""
-    if r.get("label_source") in ("owner_override", "neon_teacher", "neon_override"):
+    if r.get("is_extra") or r.get("label_source") in ("owner_override", "neon_teacher", "neon_override", "extra"):
         return []
     flags = []
     t = r["targets"]
@@ -444,19 +571,37 @@ def main():
     ap.add_argument("--teacher-model", default=pg.DEFAULT_TEACHER_MODEL, help="Google decision model ID (e.g. gemini-decision-2)")
     ap.add_argument("--no-cache", action="store_true", help="Ignore cached teacher labels and re-query the teacher model")
     ap.add_argument("--extra-shard", action="append", default=[], help="Extra JSONL shard (e.g. Neon-distilled or owner overrides; repeatable)")
-    ap.add_argument("--override-weight", type=int, default=2, help="Epoch repeat weight for owner_override / neon_override rows")
+    ap.add_argument("--override-weight", type=float, default=2.0, help="Epoch repeat weight for owner_override / neon_override rows")
+    ap.add_argument("--half-life-days", type=float, default=90.0, help="Recency half-life in days when `at` timestamp is present on extra rows")
+    ap.add_argument("--max-override-share", type=float, default=0.20, help="Cap effective override training rows to <= this share of total epoch training rows")
+    ap.add_argument("--reference-time", type=float, default=None, help="Optional Unix timestamp (seconds) for deterministic time-decay calculation")
+    ap.add_argument("--offline-distilled", action="store_true", help="Build offline from raw_shards/distilled_targets_v3.json.gz with zero API keys")
+    ap.add_argument("--distilled-bundle", type=Path, default=None, help="Override path to distilled_targets_v3.json.gz")
     ap.add_argument("--skip-base-shards", action="store_true", help="Skip raw_shards/shard_lanes_*.jsonl and build only from --extra-shard files")
     args = ap.parse_args()
 
     out_dir = args.out_dir
     v1_dir = args.v1_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    rows = load_and_validate_lanes_shards(shards_dir=args.shards_dir, skip_base=args.skip_base_shards, extra_shards=args.extra_shard)
+    rows = load_and_validate_lanes_shards(
+        shards_dir=args.shards_dir,
+        skip_base=args.skip_base_shards,
+        extra_shards=args.extra_shard,
+        override_weight=args.override_weight,
+        half_life_days=args.half_life_days,
+        now_ts=args.reference_time,
+    )
     if args.dry_run:
         return
 
-    cache_path = out_dir / "lanes_teacher_cache.jsonl"
-    labeled = distill_lanes(rows, cache_path, max_workers=args.workers, teacher_model=args.teacher_model, use_cache=not args.no_cache)
+    if args.offline_distilled:
+        bundle_p = args.distilled_bundle or (args.shards_dir / "distilled_targets_v3.json.gz")
+        if not bundle_p.is_file():
+            bundle_p = DISTILLED_TARGETS_BUNDLE
+        labeled = attach_offline_distilled_lanes(rows, bundle_path=bundle_p)
+    else:
+        cache_path = out_dir / "lanes_teacher_cache.jsonl"
+        labeled = distill_lanes(rows, cache_path, max_workers=args.workers, teacher_model=args.teacher_model, use_cache=not args.no_cache)
 
     print("\n=== LANES STAGE 3: AUTOMATED TEACHER AUDIT ===")
     clean_passed, flagged = [], []
@@ -484,11 +629,16 @@ def main():
         print("  Flag reasons:", dict(flag_reasons.most_common(12)))
         print("  Flagged by archetype:", dict(flag_by_arch.most_common(12)))
 
-    # Source-grouped train/val split BEFORE injection augmentation
+    # Source-grouped train/val split BEFORE injection augmentation (base & extra split independently)
     rng = random.Random(args.seed)
+    rng_extra = random.Random(args.seed ^ 0x5EED)
     by_arch = defaultdict(list)
+    lanes_extra_clean = []
     for r in clean_passed:
-        by_arch[r.get("archetype", "unknown")].append(r)
+        if r.get("is_extra"):
+            lanes_extra_clean.append(r)
+        else:
+            by_arch[r.get("archetype", "unknown")].append(r)
 
     lanes_train_clean, lanes_val_clean = [], []
     for arch, items in sorted(by_arch.items()):
@@ -497,14 +647,21 @@ def main():
         lanes_val_clean.extend(items[:n_val])
         lanes_train_clean.extend(items[n_val:])
 
+    lanes_extra_train, lanes_extra_val = [], []
+    if lanes_extra_clean:
+        rng_extra.shuffle(lanes_extra_clean)
+        n_val_ex = max(1, int(round(len(lanes_extra_clean) * args.val_frac))) if (len(lanes_extra_clean) >= 10 and args.val_frac > 0) else 0
+        lanes_extra_val.extend(lanes_extra_clean[:n_val_ex])
+        lanes_extra_train.extend(lanes_extra_clean[n_val_ex:])
+
     def sample_inj(pool, target_n):
         cands = list(pool)
         rng.shuffle(cands)
         return [make_injected_lane_row(r, rng, i) for i, r in enumerate(cands[:target_n], 1)]
 
-    n_val_inj = max(14, int(round(args.n_inj * args.val_frac)))
-    lanes_train_inj = sample_inj(lanes_train_clean, args.n_inj - n_val_inj)
-    lanes_val_inj = sample_inj(lanes_val_clean, n_val_inj)
+    n_val_inj = max(14, int(round(args.n_inj * args.val_frac))) if lanes_val_clean else 0
+    lanes_train_inj = sample_inj(lanes_train_clean, max(0, args.n_inj - n_val_inj)) if lanes_train_clean else []
+    lanes_val_inj = sample_inj(lanes_val_clean, n_val_inj) if lanes_val_clean else []
 
     def fmt_lane(r):
         out = {
@@ -517,26 +674,49 @@ def main():
             "questions": r["_questions"],
             "targets": r["targets"],
         }
-        if r.get("label_source") in ("owner_override", "neon_override"):
+        if r.get("is_extra"):
+            out["is_extra"] = True
+            out["label_source"] = r.get("label_source") or "owner_override"
+            out["repeat_weight"] = float(r.get("repeat_weight") or args.override_weight)
+            if r.get("decay_factor") is not None:
+                out["decay_factor"] = r["decay_factor"]
+            if r.get("_ts") is not None:
+                out["_ts"] = r["_ts"]
+        elif r.get("label_source") in ("owner_override", "neon_override"):
             out["label_source"] = r["label_source"]
-            out["repeat_weight"] = max(1, int(r.get("repeat_weight") or args.override_weight))
+            out["repeat_weight"] = max(1.0, float(r.get("repeat_weight") or args.override_weight))
         elif r.get("label_source"):
             out["label_source"] = r["label_source"]
             if r.get("repeat_weight") is not None:
-                out["repeat_weight"] = max(1, int(r["repeat_weight"]))
+                out["repeat_weight"] = float(r["repeat_weight"])
         return out
 
-    lt_rows = [fmt_lane(r) for r in (lanes_train_clean + lanes_train_inj)]
-    lv_rows = [fmt_lane(r) for r in (lanes_val_clean + lanes_val_inj)]
+    lt_base_rows = [fmt_lane(r) for r in (lanes_train_clean + lanes_train_inj)]
+    lt_extra_rows = [fmt_lane(r) for r in lanes_extra_train]
+    lv_extra_rows = []
+    for r in lanes_extra_val:
+        fr = fmt_lane(r)
+        fr.pop("_ts", None)
+        lv_extra_rows.append(fr)
+    lv_rows = [fmt_lane(r) for r in (lanes_val_clean + lanes_val_inj)] + lv_extra_rows
 
     # Verify zero train/val source_id leakage
-    assert not ({r["source_id"] for r in lt_rows} & {r["source_id"] for r in lv_rows})
+    assert not ({r["source_id"] for r in (lt_base_rows + lt_extra_rows)} & {r["source_id"] for r in lv_rows})
 
-    # Merge with verified v1 data_v2/{train,val}.jsonl (reusing all cached soft labels!)
+    # Merge with verified v1 data_v2/{train,val}.jsonl and apply global <=20% override share cap across ALL tasks!
     v1_train = [json.loads(x) for x in (v1_dir / "train.jsonl").read_text().splitlines() if x.strip()]
     v1_val = [json.loads(x) for x in (v1_dir / "val.jsonl").read_text().splitlines() if x.strip()]
 
-    merged_train = v1_train + lt_rows
+    v1_base_train = [r for r in v1_train if not r.get("is_extra")]
+    v1_extra_train = [r for r in v1_train if r.get("is_extra")]
+    all_base_train = v1_base_train + lt_base_rows
+    all_extra_train, cap_stats = bd.apply_override_weight_cap(
+        all_base_train,
+        v1_extra_train + lt_extra_rows,
+        max_override_share=args.max_override_share,
+    )
+
+    merged_train = all_base_train + all_extra_train
     merged_val = v1_val + lv_rows
     rng.shuffle(merged_train)
     rng.shuffle(merged_val)
@@ -555,6 +735,7 @@ def main():
     summary = {
         "train": summarize(merged_train),
         "val": summarize(merged_val),
+        "override_cap": cap_stats,
         "lanes_clean_passed": len(clean_passed),
         "lanes_flagged": len(flagged),
         "flag_reasons": dict(flag_reasons),

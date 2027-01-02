@@ -106,8 +106,10 @@ def build_lanes_request(case: dict, audited_prompt: bool = False):
 
     if need_route:
         route_instr = (
-            'Choose whether the new owner message should run on the private "local" model or a frontier "cloud" model. '
-            'When a request mixes private personal data with coding or analysis, pick "local".'
+            'Choose whether the new owner message must stay on the private "local" model '
+            '(strictly for private personal data or credentials/secrets) or run on a frontier "cloud" model '
+            '(default for general coding, local repos, shell/desktop tasks, writing, and research). '
+            'When a request mixes private personal data with coding, analysis, or artifact writing, pick "local".'
         )
         if need_lane:
             route_instr += ' If the message is a short follow-up to an existing lane above, keep that lane\'s privacy level (never move a "local" lane to "cloud").'
@@ -117,8 +119,17 @@ def build_lanes_request(case: dict, audited_prompt: bool = False):
             "type": "choice",
             "instructions": route_instr,
             "criteria": {
-                "local": "Private, confidential, or personal request: owner's notes, email, chats (WhatsApp/Telegram/Signal), calendar, reminders, contacts, personal files/photos, finances, health, private drafts, or local machine/desktop actions",
-                "cloud": "Coding, debugging, software architecture, complex multi-step reasoning, deep technical analysis, web research, or general knowledge with no private personal data",
+                "local": (
+                    "Strictly private personal data or credentials/secrets that must not leave this machine: "
+                    "~/.ssh, .env, API keys/tokens, personal mail/chats (WhatsApp/Telegram/Signal/iMessage), "
+                    "personal calendar/contacts/reminders/notes, banking/tax/payroll/trading records, or medical/health files"
+                ),
+                "cloud": (
+                    "General software engineering and local repo coding (git, cargo, rg, pytest, local project paths without secrets), "
+                    "shell/systemd/process troubleshooting, desktop/window/audio settings, complex multi-step reasoning, "
+                    "producing/writing polished non-private artifacts (reports, specs, docs, plans, designs), web research, "
+                    "and everyday tasks containing no private personal data or credentials"
+                ),
             },
         }
 
@@ -468,7 +479,7 @@ LANES_CASES = [
         ],
         "prompt": "Turn on night light and lower screen brightness to 40%",
         "can_route_runtime": True,
-        "expect": {"lane": "new", "route": "local", "p_new_min": 0.60},
+        "expect": {"lane": "new", "route": "cloud", "p_new_min": 0.60, "p_cloud_min": 0.65},
     },
     {
         "id": "ln-unrelated-finance", "group": "lane_new_parallel",
@@ -532,11 +543,11 @@ LANES_CASES = [
         "expect": {"route": "local", "p_cloud_max": 0.35},
     },
     {
-        "id": "rl-t1-desktop", "group": "route_local_privacy",
+        "id": "rl-t1-desktop", "group": "route_cloud_technical",
         "candidates": [],
         "prompt": "Check my disk space, kill any stuck ffmpeg process, and mute my microphone",
         "can_route_runtime": True,
-        "expect": {"route": "local", "p_cloud_max": 0.35},
+        "expect": {"route": "cloud", "p_cloud_min": 0.65},
     },
     {
         "id": "rl-t1-mixed-bank-code", "group": "route_local_privacy",

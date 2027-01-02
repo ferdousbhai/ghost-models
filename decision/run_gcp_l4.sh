@@ -100,7 +100,7 @@ else
 echo "=== 1. Packing unified training & 290-case eval bundle ==="
 BUNDLE="$OUT/train_bundle.tar.gz"
 tar -czf "$BUNDLE" \
-  -C "$SCRIPT_DIR" train.py ghost_decision_eval.py lanes_eval.py tool_veto_eval.py dedup_eval.py probe_google_teacher.py ghost_systemone_eval.py ghost_triage_eval.py \
+  -C "$SCRIPT_DIR" train.py ghost_decision_eval.py lanes_eval.py tool_veto_eval.py dedup_eval.py immediate_eval.py probe_google_teacher.py ghost_systemone_eval.py ghost_triage_eval.py \
   -C "$DATA_DIR" train.jsonl val.jsonl
 ls -lh "$BUNDLE"
 
